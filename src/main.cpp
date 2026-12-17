@@ -316,7 +316,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
       allocate(*device, gpu, nx * nz * sizeof(uint32_t)),
       allocate(*device, gpu, nx * nz * 4 * 4 * sizeof(uint32_t)),
       allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
-      allocate(*device, gpu, cellCount * sizeof(uint32_t))};
+      allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t))};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;

@@ -186,8 +186,10 @@ void main() {
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
       columns[id] = 0;
   } else if (pass == 2 || pass == 4) {
-    if (pass == 2)
+    if (pass == 2) {
+      smoothDensity(id);
       traceLight(id);
+    }
     pixels[id].horizontal = filterDepth(pos, false);
   } else if (pass == 3 || pass == 5)
     pixels[id].surface = filterDepth(pos, true);
@@ -212,7 +214,7 @@ void main() {
       vec3 dy = -up * z / focal + direction * gradient.y;
       vec3 normal = normalize(cross(dy, dx));
       if (!detached)
-        normal = tankNormal(world, normal);
+        resolveWall(world, normal, ray);
       vec3 reflection = reflect(ray, normal);
       vec3 transmission = refract(ray, normal, 1 / refractiveIndex);
       float reflectance =
@@ -225,7 +227,7 @@ void main() {
       if (foam > 0.04 && !detached) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
         float coverage = smoothstep(0.06, 0.95, mix(foam, detail, 0.35));
-        color = mix(color, foamLight(world, normal, detail), 0.92 * coverage);
+        color = mix(color, foamLight(world, normal, detail), 0.68 * coverage);
       }
     } else
       color = environment(eye, ray);

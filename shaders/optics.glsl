@@ -83,11 +83,29 @@ vec3 displayColor(vec3 radiance) {
 }
 
 layout(std430, binding = 9) buffer OpticalGrid { uint occupancy[]; };
+int opticalCellCount() { return grid.x * grid.y * grid.z; }
+void smoothDensity(int id) {
+  if (id >= opticalCellCount())
+    return;
+  ivec3 cell = ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
+  // A single undersampled cell should not act as an air interface.
+  float sum = 0;
+  for (int z = -1; z <= 1; z++)
+    for (int y = -1; y <= 1; y++)
+      for (int x = -1; x <= 1; x++) {
+        ivec3 sampleCell = clamp(cell + ivec3(x, y, z), ivec3(1), grid.xyz - 2);
+        int index =
+            sampleCell.x + grid.x * (sampleCell.y + grid.y * sampleCell.z);
+        int weight = (2 - abs(x)) * (2 - abs(y)) * (2 - abs(z));
+        sum += weight * min(1.0, float(occupancy[index]) / samplesPerCell);
+      }
+  occupancy[opticalCellCount() + id] = floatBitsToUint(sum / 64);
+}
 float densityAt(int cell) {
-  return min(1.0, float(occupancy[cell]) / samplesPerCell);
+  return uintBitsToFloat(occupancy[opticalCellCount() + cell]);
 }
 float fill(vec3 p) {
-  vec3 coord = clamp(p - 0.5, vec3(0), vec3(grid.xyz) - 1.001);
+  vec3 coord = clamp(p - 0.5, vec3(1), vec3(grid.xyz) - 2.001);
   ivec3 cell = ivec3(coord);
   int stride = grid.x * grid.y;
   int i = cell.x + cell.y * grid.x + cell.z * stride;
@@ -111,15 +129,33 @@ vec3 foamLight(vec3 world, vec3 normal, float detail) {
          (0.78 + 0.44 * detail);
 }
 
-vec3 tankNormal(vec3 p, vec3 normal) {
-  vec2 centered = p.xz - 0.5 * grid.xz;
-  vec2 gap = 0.5 * grid.xz - 1 - abs(centered);
-  vec2 axis =
-      gap.x < gap.y ? vec2(sign(centered.x), 0) : vec2(0, sign(centered.y));
-  vec3 wall = vec3(axis.x, 0, axis.y);
-  float contact = 1 - smoothstep(0.26, 0.78, min(gap.x, gap.y));
-  return normalize(
-      mix(normal, wall, contact * smoothstep(0.24, 0.72, dot(wall, normal))));
+void resolveWall(inout vec3 point, inout vec3 normal, vec3 ray) {
+  vec2 plane = mix(vec2(grid.xz) - 1, vec2(1), greaterThan(ray.xz, vec2(0)));
+  vec2 incidence = abs(ray.xz);
+  vec2 travel =
+      (point.xz - plane) * sign(ray.xz) / max(incidence, vec2(0.00001));
+  if (incidence.x < 0.02)
+    travel.x = farPlane;
+  if (incidence.y < 0.02)
+    travel.y = farPlane;
+  float distanceToWall = min(travel.x, travel.y);
+  if (distanceToWall < -2 || distanceToWall >= farPlane)
+    return;
+  vec3 wall =
+      travel.x < travel.y ? vec3(-sign(ray.x), 0, 0) : vec3(0, 0, -sign(ray.z));
+  vec3 contact = point - ray * distanceToWall;
+  if (contact.y >= grid.y - 1 || contact.y < 1 ||
+      any(lessThan(contact.xz, vec2(0.999))) ||
+      any(greaterThan(contact.xz, vec2(grid.xz) - 0.999)))
+    return;
+  vec3 inside = contact - 0.5 * wall;
+  float submerged = smoothstep(
+      0.14, 0.37, min(fill(inside), fill(inside + vec3(0, 0.65, 0))));
+  float aligned = smoothstep(0.24, 0.72, dot(wall, normal));
+  float weight =
+      max(submerged, aligned * (1 - smoothstep(0.35, 1.5, distanceToWall)));
+  normal = normalize(mix(normal, wall, weight));
+  point = mix(point, contact, weight);
 }
 
 vec3 attenuate(vec3 source, float path, float lighting) {
