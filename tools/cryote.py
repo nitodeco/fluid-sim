@@ -35,3 +35,16 @@ with (root / "examples/cryote2.csv").open() as source, tempfile.TemporaryDirecto
         print(case["test"],end["status"],end["time_s"],*(round(x,4) for x in err),sep=",")
         errors.append(err)
 print("MAE (completed endpoints only)",*(round(statistics.mean(abs(x) for x in col if math.isfinite(x)),4) for col in zip(*errors)),file=sys.stderr)
+with (root / "examples/cryote2.csv").open() as source, tempfile.TemporaryDirectory() as work:
+    cases = list(csv.DictReader(source))
+    path = Path(work) / "measurements.csv"
+    with path.open("w") as stream:
+        print("time_s,pressure_kpa,receiver_kg,source_kg", file=stream)
+        for index, row in enumerate(cases):
+            mass = float(row["liquid_kg"]) + float(row["vapor_kg"])
+            print(index, row["initial_kpa"], mass, 0, sep=",", file=stream)
+    audit = subprocess.check_output([binary, "--audit", "216", path], text=True)
+    differences = [abs(float(sample["fill_pct"]) - float(row["fill_pct"]))
+                   for sample, row in zip(csv.DictReader(io.StringIO(audit)), cases, strict=True)]
+    print("Initial fill reconstruction MAE (percentage points)", statistics.mean(differences),
+          "max", max(differences), file=sys.stderr)

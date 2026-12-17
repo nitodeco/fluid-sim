@@ -1,3 +1,5 @@
+#include "refuel_display.hpp"
+#include <cstring>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -31,7 +33,8 @@ enum class Scene {
   Blast,
   Drop,
   Pipes,
-  Cage
+  Cage,
+  Refuel
 };
 constexpr bool fallingBody(Scene scene) {
   return scene == Scene::Drop || scene == Scene::Cage;
@@ -348,9 +351,11 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
     throw std::runtime_error("Invalid bay image");
 }
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
-          float gate) {
+          float gate, const cryo::Case &transferCase) {
   const bool bay = scene == Scene::Bay;
-  const bool lab = scene >= Scene::Waterfall;
+  const bool refuel = scene == Scene::Refuel;
+  const bool lab = scene >= Scene::Waterfall && !refuel;
+  cryo::Panel panel(transferCase);
   const int experiment = int(scene) - int(Scene::Waterfall);
   Settings settings;
   if (samples == 0)
@@ -400,7 +405,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       lab      ? std::array{7800, 6400, 21000, 21000, 2600, 21000}[experiment]
       : valley ? (scene == Scene::Dam ? 7040 : 6264)
                : baseCount / 8;
-  const int count = bay ? cellCount : volumeCells * samples;
+  const int count = refuel ? 1 : bay ? cellCount : volumeCells * samples;
   Scene nextScene = scene;
   bool initialize = true;
   Settings cachedView;
@@ -449,7 +454,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto device = gpu.createDeviceUnique({{}, queueInfo, {}, deviceExtensions});
   auto queue = device->getQueue(family, 0);
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
-            << (bay ? " shallow water cells" : " particles") << std::endl;
+            << (refuel ? " LN2 transfer"
+                : bay  ? " shallow water cells"
+                       : " particles")
+            << std::endl;
   settings.grid[3] = count;
 
   settings.dt = 1.f / stepRate;
@@ -512,7 +520,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       bedCells * settings.texelsPerAxis * settings.texelsPerAxis;
   const int lightRays = bedCells * settings.raysPerAxis * settings.raysPerAxis;
   std::vector<BufferAllocation> buffers;
-  if (bay) {
+  if (refuel) {
+    for (size_t bytes : {sizeof(cryo::Display), sizeof(cryo::Display),
+                         size_t(4), size_t(pixelCount) * 4})
+      buffers.push_back(allocate(*device, gpu, bytes));
+  } else if (bay) {
     for (size_t bytes : {size_t(cellCount) * 16, size_t(cellCount) * 16,
                          size_t(cellCount) * 8, size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
@@ -564,9 +576,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   for (unsigned parity = 0; parity < sets.size(); parity++)
     for (unsigned i = 0; i < buffers.size(); i++) {
       unsigned source = i;
-      if (bay && i < 2)
+      if ((bay || refuel) && i < 2)
         source = i ^ parity;
-      if (!bay)
+      if (!bay && !refuel)
         for (auto [first, second] : sortedPairs)
           if (parity == 1 && (i == first || i == second))
             source = i == first ? second : first;
@@ -576,13 +588,16 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
   unsigned parity = 0;
   auto simulation =
-      bay ? loadPipeline(*device, *pipelineLayout, "/bay.spv")
-          : loadPipeline(*device, *pipelineLayout,
-                         settings.packed() ? "/simulation-packed.spv"
-                                           : "/simulation.spv");
-  auto pressure = bay ? UniquePipeline{}
+      refuel ? loadPipeline(*device, *pipelineLayout, "/refuel.spv")
+      : bay  ? loadPipeline(*device, *pipelineLayout, "/bay.spv")
+             : loadPipeline(*device, *pipelineLayout,
+                            settings.packed() ? "/simulation-packed.spv"
+                                              : "/simulation.spv");
+  auto pressure = (bay || refuel)
+                      ? UniquePipeline{}
                       : loadPipeline(*device, *pipelineLayout, "/pressure.spv");
-  auto rendering = bay ? UniquePipeline{}
+  auto rendering = (bay || refuel)
+                       ? UniquePipeline{}
                        : loadPipeline(*device, *pipelineLayout,
                                       settings.packed() ? "/surface-packed.spv"
                                                         : "/surface.spv");
@@ -606,7 +621,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       device->createQueryPoolUnique({{}, QueryType::eTimestamp, maxQueries});
   std::vector<std::string> queryLabels;
   std::map<std::string, double> gpuCost;
-  if (!bay)
+  if (!bay && !refuel)
     reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
@@ -669,6 +684,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (int index = 0; index < int(labNames.size()); ++index)
         if (glfwGetKey(window, GLFW_KEY_F5 + index))
           nextScene = Scene(int(Scene::Waterfall) + index);
+      if (glfwGetKey(window, GLFW_KEY_F11))
+        nextScene = Scene::Refuel;
       if (nextScene != scene)
         break;
       if (scene == Scene::Dam) {
@@ -692,13 +709,33 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       if (glfwGetKey(window, GLFW_KEY_R)) {
         queue.waitIdle();
         initialize = true;
+        if (refuel)
+          panel = cryo::Panel(transferCase);
         settings.gateOpen = gate;
         steps = 0;
         settings.targetX = settings.targetZ = 0;
         parity = 0;
-        if (!bay)
+        if (!bay && !refuel)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
+      }
+      if (refuel) {
+        auto &b = panel.run.inlet;
+        b.valvePct = std::clamp(
+            b.valvePct + cameraStep * 55. *
+                             (glfwGetKey(window, GLFW_KEY_RIGHT_BRACKET) -
+                              glfwGetKey(window, GLFW_KEY_LEFT_BRACKET)),
+            0., 100.);
+        b.pressureKPa =
+            std::clamp(b.pressureKPa + cameraStep * 150. *
+                                           (glfwGetKey(window, GLFW_KEY_UP) -
+                                            glfwGetKey(window, GLFW_KEY_DOWN)),
+                       cryo::nitrogen(b.temperatureK).pressure * .001, 3000.);
+        panel.speed =
+            std::clamp(panel.speed + cameraStep * 40. *
+                                         (glfwGetKey(window, GLFW_KEY_EQUAL) -
+                                          glfwGetKey(window, GLFW_KEY_MINUS)),
+                       1., 100.);
       }
       settings.angle += 1.4f * cameraStep *
                         (glfwGetKey(window, GLFW_KEY_RIGHT) -
@@ -766,6 +803,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               "Arrows orbit | +/- zoom",
                               labNames[experiment], titleFrames / seconds);
         title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes F10 Cage";
+        title += " | F11 Refuel";
+        if (refuel)
+          title = std::format(
+              "Liquid nitrogen | {:.0f} FPS | F1-F10 scenes | R reset",
+              titleFrames / seconds);
         glfwSetWindowTitle(window, title.c_str());
         titleStart = frameStart;
         titleFrames = 0;
@@ -774,6 +816,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     auto cmd = frames[slot];
     auto &ready = acquired[slot];
+    if (refuel)
+      parity = slot;
     auto fence = *fences[slot];
     if (device->waitForFences(fence, true, UINT64_MAX) != Result::eSuccess)
       throw std::runtime_error("Frame wait failed");
@@ -836,7 +880,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           {}, {});
     };
     cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
-    if (initialize) {
+    if (initialize && !refuel) {
       dispatch(9, lab ? std::max(count, mistSlots) : count);
       initialize = false;
       // Dense substeps gather particles for the next substep as they move.
@@ -860,7 +904,17 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
     }
-    if (bay) {
+    if (refuel) {
+      steps += stepCount;
+      panel.advance(stepCount / double(stepRate));
+      panel.refresh(paused);
+      auto memory = *buffers[slot].memory;
+      std::memcpy(device->mapMemory(memory, 0, sizeof(panel.frame)),
+                  &panel.frame, sizeof(panel.frame));
+      device->unmapMemory(memory);
+      currentPipeline = "refuel";
+      dispatch(2, pixelCount);
+    } else if (bay) {
       currentPipeline = "bay";
       for (int substep = 0; substep < stepCount; substep++) {
         settings.simulationSeconds = steps * settings.dt;
@@ -1053,7 +1107,26 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
               << timings[timings.size() * 95 / 100] << " ms, "
               << steps * settings.dt / elapsed << "x real time\n";
   }
-  if (!window && bay) {
+  if (!window && refuel) {
+    auto pixels = static_cast<const unsigned char *>(
+        device->mapMemory(*buffers[3].memory, 0, VK_WHOLE_SIZE));
+    std::ofstream out("refuel.ppm", std::ios::binary);
+    out << "P6\n" << width << " " << height << "\n255\n";
+    int bright = 0;
+    for (int i = 0; i < pixelCount; i++) {
+      bright += pixels[4 * i + 1] > 175;
+      for (int channel = 2; channel >= 0; --channel)
+        out.put(pixels[4 * i + channel]);
+    }
+    device->unmapMemory(*buffers[3].memory);
+    if (panel.run.status().starts_with("outside"))
+      throw std::runtime_error(panel.run.status());
+    if (!out || bright < 1000)
+      throw std::runtime_error("Missing transfer display");
+    const auto &s = panel.run.model.state();
+    std::cout << panel.run.status() << " at " << s.timeS << " s, "
+              << s.pressureKPa << " kPa, " << s.fillPct << "% fill\n";
+  } else if (!window && bay) {
     checkBay(*device, *buffers[parity].memory, *buffers[2].memory,
              *buffers[3].memory, settings);
   } else if (!window) {
@@ -1119,11 +1192,13 @@ int main(int argc, char **argv) try {
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
+  cryo::Case transferCase;
   for (int i = 1; i < argc; i++) {
     const std::string_view arg = argv[i];
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+             "  F11 --refuel [--case FILE]   LN2 transfer monitor\n"
              "  F5 --waterfall, F6 --turbine, F7 --blast, F8 --drop, F9 "
              "--pipes, F10 --cage. R restarts.\n"
              "  Bay grid spacing in metres: 0.5 --light, 1/3 default, 0.25 "
@@ -1137,7 +1212,14 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--waterfall")
+    if (arg == "--refuel")
+      scene = Scene::Refuel;
+    else if (arg == "--case") {
+      if (++i >= argc)
+        throw std::runtime_error("Missing case file");
+      transferCase = cryo::readCase(argv[i]);
+      scene = Scene::Refuel;
+    } else if (arg == "--waterfall")
       scene = Scene::Waterfall;
     else if (arg == "--turbine")
       scene = Scene::Turbine;
@@ -1186,7 +1268,7 @@ int main(int argc, char **argv) try {
       mode == "--gate-cycle" || mode == "--benchmark" ||
       mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
       mode == "--settle") {
-    run(nullptr, mode, samples, scene, gate);
+    run(nullptr, mode, samples, scene, gate, transferCase);
     return 0;
   }
   if (!glfwInit())
@@ -1201,7 +1283,7 @@ int main(int argc, char **argv) try {
   if (!window)
     throw std::runtime_error("Window creation failed");
   while (true) {
-    Scene selected = run(window, mode, samples, scene, gate);
+    Scene selected = run(window, mode, samples, scene, gate, transferCase);
     if (selected == scene)
       break;
     scene = selected;

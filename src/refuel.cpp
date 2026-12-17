@@ -70,6 +70,18 @@ static Phase split(double mass, double volume, Properties n) {
   return {liquid, mass - liquid,
           liquid * n.liquidEnergy + (mass - liquid) * n.vaporEnergy};
 }
+Inventory inventory(double volumeL, double pressureKPa, double totalKg) {
+  if (!(volumeL > 0 && volumeL <= 1e5 && totalKg > 0))
+    throw std::invalid_argument("Invalid tank inventory");
+  double temperature = saturationK(pressureKPa);
+  auto n = nitrogen(temperature);
+  auto phase = split(totalKg, volumeL * .001, n);
+  if (phase.liquid < 0 || phase.vapor < 0)
+    throw std::domain_error(
+        "Mass and pressure inconsistent with a saturated mixture");
+  return {phase.liquid, phase.vapor,
+          100 * phase.liquid / (n.liquidDensity * volumeL * .001), temperature};
+}
 void Transfer::advance(double seconds, Boundary inlet) {
   if (!stop.empty())
     return;

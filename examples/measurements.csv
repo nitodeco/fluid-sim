@@ -1,0 +1,4 @@
+time_s,pressure_kpa,receiver_kg,source_kg
+0,155,9.92,205
+30,160,13.2,201.72
+60,165,16.58,198.24

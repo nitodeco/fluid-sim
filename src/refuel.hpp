@@ -28,6 +28,10 @@ struct Properties {
 };
 Properties nitrogen(double temperature);
 double saturationK(double pressureKPa);
+struct Inventory {
+  double liquidKg, vaporKg, fillPct, temperatureK;
+};
+Inventory inventory(double volumeL, double pressureKPa, double totalKg);
 class Transfer {
   Config config;
   double startMass, startEnergy, energy, supplied = 0;
