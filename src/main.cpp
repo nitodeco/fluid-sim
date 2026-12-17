@@ -385,6 +385,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       unsigned(count + 127) / 128 > limits.maxComputeWorkGroupCount[0])
     throw std::runtime_error(
         "Density exceeds GPU limits. Select a smaller preset.");
+  constexpr int cellsPerSortBlock = 1024;
+  const int sortBlocks =
+      (cellCount + cellsPerSortBlock - 1) / cellsPerSortBlock;
   const int bedCells = settings.grid[0] * settings.grid[2];
   const int lightTexels =
       bedCells * settings.texelsPerAxis * settings.texelsPerAxis;
@@ -405,8 +408,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
       allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0)),
       allocate(*device, gpu, particleBytes),
-      allocate(*device, gpu, 2 * count * sizeof(uint32_t)),
-      allocate(*device, gpu, (cellCount + count) * sizeof(uint32_t))};
+      allocate(*device, gpu, count * sizeof(uint32_t)),
+      allocate(*device, gpu,
+               (cellCount + count + sortBlocks) * sizeof(uint32_t)),
+      allocate(*device, gpu, count * sizeof(uint32_t))};
+  // Sorting alternates particle storage between these binding pairs.
+  constexpr std::array<std::pair<unsigned, unsigned>, 2> sortedPairs = {
+      std::pair{0u, 11u}, std::pair{12u, 14u}};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;
@@ -416,14 +424,21 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   PushConstantRange range(stage, 0, sizeof(Settings));
   auto pipelineLayout =
       device->createPipelineLayoutUnique({{}, *layout, range});
-  DescriptorPoolSize size(type, buffers.size());
-  auto pool = device->createDescriptorPoolUnique({{}, 1, 1, &size});
-  auto set = device->allocateDescriptorSets({*pool, 1, &*layout}).front();
-  for (unsigned i = 0; i < buffers.size(); i++) {
-    DescriptorBufferInfo info(*buffers[i].buffer, 0, VK_WHOLE_SIZE);
-    device->updateDescriptorSets(
-        WriteDescriptorSet(set, i, 0, 1, type, nullptr, &info), {});
-  }
+  DescriptorPoolSize size(type, 2 * buffers.size());
+  auto pool = device->createDescriptorPoolUnique({{}, 2, 1, &size});
+  const std::array setLayouts = {*layout, *layout};
+  auto sets = device->allocateDescriptorSets({*pool, setLayouts});
+  for (unsigned parity = 0; parity < sets.size(); parity++)
+    for (unsigned i = 0; i < buffers.size(); i++) {
+      unsigned source = i;
+      for (auto [first, second] : sortedPairs)
+        if (parity == 1 && (i == first || i == second))
+          source = i == first ? second : first;
+      DescriptorBufferInfo info(*buffers[source].buffer, 0, VK_WHOLE_SIZE);
+      device->updateDescriptorSets(
+          WriteDescriptorSet(sets[parity], i, 0, 1, type, nullptr, &info), {});
+    }
+  unsigned parity = 0;
   auto simulation = loadPipeline(*device, *pipelineLayout,
                                  settings.packed() ? "/simulation-packed.spv"
                                                    : "/simulation.spv");
@@ -532,6 +547,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         initialize = true;
         settings.gateOpen = gate;
         steps = 0;
+        parity = 0;
         reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
       }
       settings.angle += 1.4f * cameraStep *
@@ -593,8 +609,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
             AccessFlagBits::eShaderRead | AccessFlagBits::eShaderWrite |
                 AccessFlagBits::eTransferRead | AccessFlagBits::eTransferWrite),
         {}, {});
-    cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0, set,
-                           {});
+    cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                           sets[parity], {});
     std::string currentPipeline = "sim";
     if (gpuProfile) {
       queryLabels.clear();
@@ -615,7 +631,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       splitStart = splitEnd;
       cmd.begin(CommandBufferBeginInfo{});
       cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
-                             set, {});
+                             sets[parity], {});
     };
     auto compute = PipelineStageFlagBits::eComputeShader;
     auto transfer = PipelineStageFlagBits::eTransfer;
@@ -659,23 +675,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           : steps < 2 * stepRate                    ? 0.25f
                                                                     : 1.f;
     if (stepCount > 0) {
-      for (int pass = 10; pass < 14; pass++)
-        dispatch(pass, pass == 10 ? cellCount : pass == 12 ? 128 : count);
-      cmd.pipelineBarrier(compute, transfer, {},
-                          MemoryBarrier(AccessFlagBits::eShaderWrite,
-                                        AccessFlagBits::eTransferRead |
-                                            AccessFlagBits::eTransferWrite),
-                          {}, {});
-      cmd.copyBuffer(*buffers[11].buffer, *buffers[0].buffer,
-                     BufferCopy(0, 0, particleBytes));
-      cmd.copyBuffer(
-          *buffers[12].buffer, *buffers[12].buffer,
-          BufferCopy(count * sizeof(uint32_t), 0, count * sizeof(uint32_t)));
-      cmd.pipelineBarrier(transfer, compute, {},
-                          MemoryBarrier(AccessFlagBits::eTransferWrite,
-                                        AccessFlagBits::eShaderRead |
-                                            AccessFlagBits::eShaderWrite),
-                          {}, {});
+      for (int pass : {10, 11, 12, 14, 15, 13})
+        dispatch(pass, pass == 10                 ? cellCount
+                       : pass == 14               ? 128
+                       : pass == 12 || pass == 15 ? sortBlocks * 128
+                                                  : count);
+      parity ^= 1;
+      cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                             sets[parity], {});
     }
     for (int substep = 0; substep < stepCount; substep++) {
       dispatch(0, cellCount);
@@ -768,12 +775,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     if (!window && !valley && mode == "--settle" && steps == 336) {
       queue.waitIdle();
       const void *particles =
-          device->mapMemory(*buffers[0].memory, 0, VK_WHOLE_SIZE);
+          device->mapMemory(*buffers[parity ? 11 : 0].memory, 0, VK_WHOLE_SIZE);
       int pinned = 0;
       for (int i = 0; i < count; i++)
         pinned += readParticle(particles, i, settings.packed()).position[1] >
                   ny - 1.11f;
-      device->unmapMemory(*buffers[0].memory);
+      device->unmapMemory(*buffers[parity ? 11 : 0].memory);
       std::cout << "Ceiling contact after rebound " << pinned << "\n";
       if (pinned > count / 1000)
         throw std::runtime_error("Water stuck to ceiling");
@@ -845,8 +852,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         throw std::runtime_error("Invalid valley flow");
     }
     checkPressure(*device, *buffers[1].memory, cellCount);
-    check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
-          mode, settings);
+    check(*device, *buffers[parity ? 11 : 0].memory, *buffers[3].memory,
+          *buffers[2].memory, mode, settings);
   }
   return nextScene;
 }

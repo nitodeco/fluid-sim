@@ -78,10 +78,13 @@ void writeParticle(int id, Particle particle) { particles[id] = particle; }
 void copyParticle(int from, int to) { sortedParticles[to] = particles[from]; }
 #endif
 // Particles are reordered by cell every frame. The identity follows each
-// particle so per-particle randomness stays stable. The second half is the
-// reordered copy.
+// particle so per-particle randomness stays stable.
 layout(std430, binding = 12) buffer Identities { uint identities[]; };
-// Per-cell counts, then the rank of every particle within its cell.
+layout(std430, binding = 14) buffer SortedIdentities {
+  uint sortedIdentities[];
+};
+// Per-cell counts, the rank of every particle within its cell, then the
+// totals of each block of cells.
 layout(std430, binding = 13) buffer SortWorkspace { uint sortCounts[]; };
 // Particles are sorted by cell, so subgroup neighbors usually share a target.
 // Every lane of the subgroup must call these in uniform control flow. Each

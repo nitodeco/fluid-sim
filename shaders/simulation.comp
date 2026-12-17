@@ -208,6 +208,7 @@ int particleCell(int id) {
   return indexOf(ivec3(readParticle(id).position.xyz));
 }
 shared uint chunkTotals[gl_WorkGroupSize.x];
+const int cellsPerSortBlock = 1024;
 void sortParticles(int id) {
   int cellCount = grid.x * grid.y * grid.z;
   if (pass == 10) {
@@ -224,16 +225,50 @@ void sortParticles(int id) {
     base = subgroupShuffle(base, group.leader);
     if (valid)
       sortCounts[cellCount + id] = base + group.rank;
-  } else if (pass == 12) {
-    // One workgroup turns the counts into offsets in contiguous chunks.
+  } else if (pass == 12 || pass == 15) {
+    // Each workgroup scans a block of cells, eight per lane.
     uint lane = gl_LocalInvocationIndex;
+    int first = int(gl_WorkGroupID.x) * cellsPerSortBlock + int(lane) * 8;
+    uint counts[8];
+    uint sum = 0u;
+    [[unroll]] for (int offset = 0; offset < 8; offset++) {
+      counts[offset] =
+          first + offset < cellCount ? sortCounts[first + offset] : 0u;
+      sum += counts[offset];
+    }
+    uint prefix = subgroupExclusiveAdd(sum);
+    if (gl_SubgroupInvocationID == gl_SubgroupSize - 1u)
+      chunkTotals[gl_SubgroupID] = prefix + sum;
+    barrier();
+    uint before = 0u, blockTotal = 0u;
+    for (uint group = 0u; group < gl_NumSubgroups; group++) {
+      before += group < gl_SubgroupID ? chunkTotals[group] : 0u;
+      blockTotal += chunkTotals[group];
+    }
+    int blocks = cellCount + grid.w;
+    if (pass == 12) {
+      if (lane == 0u)
+        sortCounts[blocks + gl_WorkGroupID.x] = blockTotal;
+      return;
+    }
+    uint running = sortCounts[blocks + gl_WorkGroupID.x] + before + prefix;
+    [[unroll]] for (int offset = 0; offset < 8; offset++) {
+      if (first + offset < cellCount)
+        sortCounts[first + offset] = running;
+      running += counts[offset];
+    }
+  } else if (pass == 14) {
+    // One workgroup turns the block totals into block offsets.
+    uint lane = gl_LocalInvocationIndex;
+    int blocks = cellCount + grid.w;
+    int blockCount = (cellCount + cellsPerSortBlock - 1) / cellsPerSortBlock;
     int chunk =
-        (cellCount + int(gl_WorkGroupSize.x) - 1) / int(gl_WorkGroupSize.x);
-    int begin = min(cellCount, int(lane) * chunk);
-    int end = min(cellCount, begin + chunk);
+        (blockCount + int(gl_WorkGroupSize.x) - 1) / int(gl_WorkGroupSize.x);
+    int begin = min(blockCount, int(lane) * chunk);
+    int end = min(blockCount, begin + chunk);
     uint sum = 0;
-    for (int cell = begin; cell < end; cell++)
-      sum += sortCounts[cell];
+    for (int block = begin; block < end; block++)
+      sum += sortCounts[blocks + block];
     chunkTotals[lane] = sum;
     barrier();
     if (lane == 0) {
@@ -246,15 +281,15 @@ void sortParticles(int id) {
     }
     barrier();
     uint running = chunkTotals[lane];
-    for (int cell = begin; cell < end; cell++) {
-      uint total = sortCounts[cell];
-      sortCounts[cell] = running;
+    for (int block = begin; block < end; block++) {
+      uint total = sortCounts[blocks + block];
+      sortCounts[blocks + block] = running;
       running += total;
     }
   } else if (pass == 13 && id < grid.w) {
     int target = int(sortCounts[particleCell(id)] + sortCounts[cellCount + id]);
     copyParticle(id, target);
-    identities[grid.w + target] = identities[id];
+    sortedIdentities[target] = identities[id];
   }
 }
 void main() {
