@@ -1,6 +1,6 @@
 # Fluid Sim
 
-An interactive C++23 fluid simulator that uses Vulkan compute shaders for water physics and rendering. A separate CPU solver supports liquid nitrogen transfer analysis. Drive a turbine with a water jet, release a dam, drop a cage into a tank, or explore a coastal bay.
+An interactive C++23 fluid simulator that uses Vulkan compute shaders for water physics and rendering. CPU models cover long-term river evolution and liquid nitrogen transfer. Drive a turbine with a water jet, release a dam, drop a cage into a tank, or explore a coastal bay.
 
 ![Four simulation frames showing the turbine, coastal bay, tank release and split pipe with its front wall cut away](docs/scenes.jpg)
 
@@ -41,6 +41,8 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | F9 | `--pipes` | Trace flow through a fork, a junction and an open chute. The cutaway is visual only. |
 | F10 | `--cage` | Watch water pass through an open frame as it sinks. |
 | F11 | `--refuel` | [Monitor a liquid nitrogen transfer](#liquid-nitrogen-transfer) or load a schedule with `--case FILE`. |
+| F12 | `--creek` | Inspect shallow flow and sediment in a 16 × 64 m channel with a fixed rocky backdrop. |
+| M | `--meander` | [Explore the floodplain and delta](#river-evolution) over thousands of years. |
 
 | Control | Action |
 | --- | --- |
@@ -51,6 +53,30 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | `[` / `]` | Lower / raise the dam gate |
 | `C` / `O` | Close / open the dam gate |
 | `I`, `J`, `K`, `L` | Pan in the bay |
+
+## River evolution
+
+Run `./build/release/fluid --meander` to start on a gently sloping, rough floodplain. Use `--years 3000` to advance before opening the view. Pan with **I J K L**, zoom with **+ / −**, change sediment supply with **[ / ]** and hold **E** for cumulative erosion (orange) and deposition (teal). **W** freezes bed evolution and moves passive tracers at the estimated reference flow speed. The sand texture affects color only.
+
+The CPU solver uses 50 m cells across a 19.2 km wide domain with 50 km of floodplain and 24 km of receiving sea. Each step represents a quarter year. These commands produce a time series, a final survey and a control with bank motion disabled.
+
+```sh
+./build/release/basin --seed 17 --years 3000 --map survey.csv > history.csv
+./build/release/basin --seed 17 --years 3000 --fixed-banks > control.csv
+python3 tools/basin_sensitivity.py build/release --years 100
+```
+
+The sensitivity check repeats the same forcing with a half-year step, an eighth-year step, 25 m terrain cells and 256 sediment parcels, changing one setting per run. It keeps the channel centerline sampling near 100 m. Changing the grid or timestep also changes the sampled parcel paths. Repeat with other seeds before drawing conclusions.
+
+For seed 17 at year 100, the cumulative mean bank motion was 50.33 m at half-year steps, 38.84 m at quarter-year steps and 38.82 m at eighth-year steps. At quarter-year steps, refining the terrain from 50 m to 25 m changed bank motion to 36.57 m and new land from 4.90 to 4.85 km². These short runs test numerical sensitivity. They do not establish convergence over millennia.
+
+### Interpreting the river model
+
+- A least-cost path across the seeded terrain initializes one channel. The inlet and mouth stay fixed. A [curvature model with upstream memory](https://agupubs.onlinelibrary.wiley.com/doi/abs/10.1029/WR020i011p01659) moves the banks and nearby bends can cut through. The migration rate and resistance are empirical. The model assumes a 250 m wide trapezoid and a reach-average Manning flow of 1,150 m³/s at roughness 0.031. The reported normal depth describes this reference section.
+- The model applies a Meyer-Peter–Müller bedload estimate for 1.8 mm sand during 9% of each year. Supply defaults to 47,000 m³ of solids per year. Bulk volumes include 38% pore space. Incoming sediment above transport capacity waits upstream. Channel incision, bank fill, offshore deposits, upstream storage and export enter the balance.
+- The delta uses 64 stochastic paths per step with directional persistence and estimated water-surface gradients. Paths share the available mobile bed and transport capacity. Deposition space is bounded using a flood head of one reference depth above sea level, reduced along each path by estimated friction. This approximation omits tides, waves and a coupled backwater solution. Delta growth cannot shift the upstream mouth.
+- Sinuosity is centerline length divided by endpoint distance. New land counts initially submerged cells raised above mean sea level, including cells flooded during discharge. The front is their farthest downstream extent. The survey uses incision below initial terrain as an inland depth estimate and normal flow or marine inundation offshore. Its activity index is a cross-channel weight inland and a smoothed parcel visitation fraction offshore.
+- The GPU tracers sample reference flow within the channel. Increasing their count changes visualization only. The model resolves neither transient floodplain inundation nor three-dimensional turbulence. Its results support numerical experiments. Predicting a particular river would require measurements, calibration and independent validation.
 
 ## Liquid nitrogen transfer
 
