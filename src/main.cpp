@@ -12,7 +12,7 @@
 #include <vulkan/vulkan.hpp>
 
 using namespace vk;
-constexpr int width = 960, height = 600;
+constexpr int width = 1280, height = 800;
 constexpr int nx = 60, ny = 40, nz = 30;
 constexpr int damWidth = 40, damHeight = 65, damDepth = 2 * (nz - 2);
 constexpr int count = damWidth * damHeight * damDepth;
