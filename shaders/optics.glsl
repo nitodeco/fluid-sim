@@ -31,21 +31,22 @@ vec3 sky(vec3 ray) {
               softbox(ray, normalize(vec3(-1, 0.62, 0.15)), vec2(0.2, 0.7));
   return radiance;
 }
+#include "deck.glsl"
 vec3 floorLight(vec2 point) {
   vec2 centered = point - 0.5 * grid.xz;
   vec2 edge = abs(centered) - 0.5 * grid.xz + 1;
   float border = max(edge.x, edge.y);
   float occlusion = border < 18 ? shadow(point) : 0;
-  if (border > 0) {
-    float pool = exp(-0.0007 * dot(centered, centered));
-    vec3 studio = vec3(0.004, 0.007, 0.014) + vec3(0.045, 0.084, 0.136) * pool;
-    studio *= 1 - 0.65 * exp(-border * 0.55);
-    studio *= 1 - occlusion * vec3(0.86, 0.75, 0.53);
-    return studio;
-  }
+  if (border > 0)
+    return deckLight(centered, border, occlusion);
   vec2 seam = abs(fract(centered * cellMeters / 0.4) - 0.5);
   float grout = smoothstep(0.475, 0.5, max(seam.x, seam.y));
   vec3 porcelain = mix(vec3(0.42, 0.50, 0.54), vec3(0.18, 0.255, 0.29), grout);
+  vec2 meters = abs(centered) * cellMeters;
+  float lane = min(max(meters.x - 1.80, meters.y - 0.065),
+                   max(abs(meters.x - 1.74) - 0.065, meters.y - 0.39));
+  porcelain *=
+      mix(vec3(0.08, 0.19, 0.33), vec3(1), smoothstep(-0.006, 0.006, lane));
   float focus = caustic(point);
   vec3 direct =
       keyRadiance * (1 - occlusion) + vec3(0.74, 0.94, 1.0) * focus * 0.72;
@@ -59,6 +60,8 @@ vec3 environment(vec3 origin, vec3 ray) {
   vec2 point = origin.xz + ray.xz * distanceToFloor;
   vec3 radiance = mix(floorLight(point), vec3(0.012, 0.022, 0.04),
                       smoothstep(42, 180, length(point - 0.5 * grid.xz)));
+  radiance = lifeRing((point - 0.5 * grid.xz) * cellMeters, ray,
+                      distanceToFloor * cellMeters, radiance);
   return mix(radiance, sky(ray), smoothstep(-0.12, 0, ray.y));
 }
 float specularKey(vec3 normal, vec3 view, float roughness) {

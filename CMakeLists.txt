@@ -13,7 +13,7 @@ foreach(shader simulation surface pressure)
   add_custom_command(OUTPUT "${output}"
     COMMAND Vulkan::glslc --target-env=vulkan1.2 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.comp" -o "${output}"
     COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${output}"
-    DEPENDS shaders/${shader}.comp shaders/common.glsl shaders/caustics.glsl shaders/optics.glsl VERBATIM)
+    DEPENDS shaders/${shader}.comp shaders/common.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl VERBATIM)
   target_sources(fluid PRIVATE "${output}")
 endforeach()
 enable_testing()
