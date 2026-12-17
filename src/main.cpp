@@ -39,6 +39,7 @@ struct Settings {
   float simulationSeconds = 0;
   Scene scene = Scene::Tank;
   float gateOpen = 0;
+  int refreshLandscape = 1;
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
 struct GridCell {
@@ -238,8 +239,8 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
     settings.grid[0] = valleyWidth;
     settings.grid[1] = valleyHeight;
     settings.grid[2] = valleyDepth;
-    settings.angle = 0.57f;
-    settings.elevation = 0.72f;
+    settings.angle = 0.39f;
+    settings.elevation = 0.93f;
   }
   const int cellCount = settings.cells();
   const int count =
@@ -247,6 +248,7 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       (dense ? 10 : 1);
   Scene nextScene = scene;
   bool initialize = valley;
+  Settings cachedView;
   constexpr int stepRate = 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
@@ -588,6 +590,13 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       steps++;
     }
     settings.simulationSeconds = steps * settings.dt;
+    settings.refreshLandscape =
+        valley &&
+        (cachedView.scene != scene || settings.angle != cachedView.angle ||
+         settings.elevation != cachedView.elevation ||
+         settings.zoom != cachedView.zoom ||
+         settings.gateOpen != cachedView.gateOpen);
+    cachedView = settings;
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
     for (int pass = 0; pass < 8; pass++) {

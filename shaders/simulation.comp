@@ -16,7 +16,8 @@ int indexOf(ivec3 pos) {
 }
 // A few particles in a neighboring cell do not cover the face visually.
 bool coversFace(int id) {
-  return cells[id].weights.w >= max(1, samplesPerCell * 3 / 20);
+  return cells[id].weights.w >=
+         max(1, samplesPerCell * (scene == 0 ? 3 : 10) / 20);
 }
 bool liquid(int id) { return cells[id].weights.w > 0; }
 const float scale = 4096.0;
@@ -161,7 +162,9 @@ void transfer(int id, bool scatter) {
                                  : ((exposed || outer) ? surfaceRadius() : 0.0);
   if (pos.y < 2.0)
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
-  if (samplesPerCell > 8 && !outer && occupancy > 64)
+  if (scene != 0 && !spray && (mask & 4) != 0)
+    particles[id].position.w = surfaceRadius();
+  else if (samplesPerCell > 8 && !outer && occupancy > 64)
     particles[id].position.w = 0;
   vec3 previous = pos;
   pos += velocity * dt;
@@ -189,7 +192,10 @@ bool wall(ivec3 pos, int axis) {
   if (scene == damScene && axis == 0 && pos.x >= 46 && pos.x <= 48 &&
       !passage(vec3(pos) + 0.5))
     return true;
-  return pos[axis] <= 1 || pos[axis] >= grid[axis] - 1;
+  if (pos[axis] <= 1 || pos[axis] >= grid[axis] - 1)
+    return true;
+  return scene != 0 && (cells[indexOf(pos)].weights.x != 0 ||
+                        cells[indexOf(pos - axes[axis])].weights.x != 0);
 }
 float fillAt(ivec3 pos) {
   return min(1.0,
@@ -245,6 +251,10 @@ void main() {
                    max(vec3(cells[id].weights.xyz), vec3(1));
     if (samplesPerCell == 8)
       cells[id].initial.xyz = initial;
+    // Once momentum transfer is complete, mark the solid cells under the bed.
+    if (scene != 0)
+      cells[id].weights.x =
+          int(!liquid(id) && pos.y + 0.5 < bed(vec2(pos.xz) + 0.5));
     vec3 gradient;
     for (int axis = 0; axis < 3; axis++)
       gradient[axis] =
@@ -311,7 +321,7 @@ void main() {
     // Dampen the previous solve as the free surface changes cells.
     const float historyWeight = 0.4;
     pressure[id].x = historyWeight * cells[id].initial.w;
-    pressure[id].w = 1.0 / count;
+    pressure[id].w = 1.0 / max(1.0, count);
   } else if (pass == 5) {
     // Check the seven-point pressure equation before dense transfer reuses its
     // buffer.

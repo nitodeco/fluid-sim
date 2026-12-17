@@ -20,6 +20,7 @@ layout(push_constant) uniform Settings {
   float simulationSeconds;
   int scene;
   float gateOpen;
+  int refreshLandscape;
 };
 
 mat3 cameraBasis() {

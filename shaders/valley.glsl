@@ -23,12 +23,12 @@ float bed(vec2 p) {
   float width = 5.8 + 1.15 * sin(p.x * 0.17);
   float bank = max(0, side - width);
   float shoal = 0.45 * sin(p.x * 0.48 + p.y * 0.32) * sin(p.y * 0.81);
-  float rise = bank * (0.62 + 0.078 * min(bank, 11));
+  float rise = bank * (0.52 + 0.022 * min(bank, 11));
   float natural = rise + shoal +
-                  1.3 * sin(p.x * 0.28 + p.y * 0.39) * smoothstep(1, 7, bank);
+                  0.78 * sin(p.x * 0.28 + p.y * 0.39) * smoothstep(1, 7, bank);
   if (scene == damScene) {
     float basin = max(0, abs(p.y - 20) - 10);
-    natural = mix(1.65 * basin, natural, smoothstep(49, 62, p.x));
+    natural = mix(1.25 * basin, natural, smoothstep(49, 62, p.x));
   }
   return max(1.2, riverFloor(p.x) + natural);
 }

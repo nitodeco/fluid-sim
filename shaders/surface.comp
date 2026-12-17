@@ -93,6 +93,8 @@ float slope(ivec2 pos, ivec2 offset, float center) {
   return abs(left) < abs(right) ? left : right;
 }
 #include "optics.glsl"
+
+#include "landscape.glsl"
 vec3 colorAt(ivec2 pos) { return unpackUnorm4x8(shaded[indexOf(pos)]).rgb; }
 float luminance(vec3 bgr) { return dot(bgr, vec3(0.0722, 0.7152, 0.2126)); }
 vec3 antialias(ivec2 pos) {
@@ -275,7 +277,13 @@ void main() {
     vec3 ray = normalize(direction);
     float z = pixels[id].surface.x;
     vec3 color;
-    if (z < farPlane - 1) {
+    vec2 backdrop = vec2(farPlane, 0);
+    if (scene != 0) {
+      if (refreshLandscape != 0)
+        terrainPixels[id] = landscape(eye, direction);
+      backdrop = terrainPixels[id];
+    }
+    if (z < min(farPlane - 1, backdrop.x)) {
       vec3 world = eye + direction * z;
       vec2 gradient =
           vec2(slope(pos, ivec2(1, 0), z), slope(pos, ivec2(0, 1), z));
@@ -286,17 +294,23 @@ void main() {
       vec3 dx = right * z / focal + direction * gradient.x;
       vec3 dy = -up * z / focal + direction * gradient.y;
       vec3 normal = normalize(cross(dy, dx));
-      resolveWall(world, normal, ray);
+      if (scene == 0)
+        resolveWall(world, normal, ray);
       float foam = pixels[id].surface.y;
       normal = rippleNormal(world, normal, foam, z * cellMeters / focal);
-      vec3 reflection = reflect(ray, normal);
-      vec3 transmission = refract(ray, normal, 1 / refractiveIndex);
-      float reflectance =
-          fresnel(clamp(dot(-ray, normal), 0, 1), 1 / refractiveIndex);
+      if (scene != 0)
+        color = streamLight(world, normal, ray, foam);
+      else {
+        vec3 reflection = reflect(ray, normal);
+        vec3 transmission = refract(ray, normal, 1 / refractiveIndex);
+        float reflectance =
+            fresnel(clamp(dot(-ray, normal), 0, 1), 1 / refractiveIndex);
 
-      vec3 through = transmit(world, transmission, normal);
-      color = mix(through, environment(world, reflection), reflectance);
-      color += keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
+        vec3 through = transmit(world, transmission, normal);
+        color = mix(through, environment(world, reflection), reflectance);
+        color +=
+            keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
+      }
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
         vec3 p = world * cellMeters;
@@ -308,9 +322,11 @@ void main() {
         color = mix(color, foamLight(world, normal, detail), 0.68 * coverage);
       }
     } else
-      color = environment(eye, ray);
+      color = scene == 0 ? environment(eye, ray)
+                         : unpackUnorm4x8(floatBitsToUint(backdrop.y)).rgb;
     uint spray = pixels[id].spray;
-    if (spray != 0xffffffffu && uintBitsToFloat(spray & 0xffffff00u) < z) {
+    if (spray != 0xffffffffu &&
+        uintBitsToFloat(spray & 0xffffff00u) < min(z, backdrop.x)) {
       float coverage = 1 - float(spray & 255u) / 255;
       color = mix(color, vec3(1.45, 1.74, 1.92), coverage);
     }
