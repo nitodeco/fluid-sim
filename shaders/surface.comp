@@ -23,7 +23,7 @@ float shadow(vec2 position) {
                     float(columns[columnIndex(cell + ivec2(1, 0))]), f.x);
   float upper = mix(float(columns[columnIndex(cell + ivec2(0, 1))]),
                     float(columns[columnIndex(cell + ivec2(1, 1))]), f.x);
-  return 1 - exp(-0.023 * mix(lower, upper, f.y));
+  return 1 - exp(-0.23 * cellMeters * mix(lower, upper, f.y));
 }
 const float farPlane = 200;
 int indexOf(ivec2 pos) {
@@ -71,7 +71,7 @@ vec3 environment(vec3 origin, vec3 ray) {
                   vec2(grid.x, grid.z) * 0.5;
   vec2 edge = abs(floorPos) - vec2(grid.x, grid.z) * 0.5 + 1;
   float border = max(edge.x, edge.y);
-  vec2 tile = abs(fract(floorPos / 4) - 0.5);
+  vec2 tile = abs(fract(floorPos * cellMeters / 0.4) - 0.5);
   float line = smoothstep(0.473, 0.5, max(tile.x, tile.y));
   vec3 floorColor = mix(vec3(0.41, 0.51, 0.6), vec3(0.2, 0.29, 0.39), line);
   if (border > 0)
@@ -82,7 +82,8 @@ vec3 environment(vec3 origin, vec3 ray) {
                      smoothstep(0, 28, border));
   if (border < 18)
     floorColor *= 1 - vec3(0.65, 0.43, 0.3) * shadow(floorPos + 0.5 * grid.xz);
-  return mix(floorColor, sky, smoothstep(43, 150, length(floorPos)));
+  return mix(floorColor, sky,
+             smoothstep(4.3, 15.0, length(floorPos) * cellMeters));
 }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
@@ -152,7 +153,8 @@ void main() {
       vec3 attenuation =
           exp(-(absorption > 1 ? vec3(0.01, 0.026, 0.064)
                                : vec3(0.17, 0.047, 0.021)) *
-              max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * absorption);
+              max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * absorption *
+              (cellMeters / 0.1));
       color = mix(absorption > 1 ? vec3(0.26, 0.073, 0.009)
                                  : vec3(0.006, 0.12, 0.22),
                   environment(world, transmission), attenuation);

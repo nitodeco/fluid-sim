@@ -13,8 +13,13 @@
 
 using namespace vk;
 constexpr int width = 960, height = 600;
-constexpr int nx = 48, ny = 32, nz = 24;
-constexpr int count = 32 * 52 * 44;
+constexpr int nx = 60, ny = 40, nz = 30;
+constexpr int damWidth = 40, damHeight = 65, damDepth = 2 * (nz - 2);
+constexpr int count = damWidth * damHeight * damDepth;
+constexpr float cellMeters = 0.08f;
+constexpr int pressureIterations = 10;
+static_assert(nx % 2 == 0);
+
 constexpr int cellCount = nx * ny * nz;
 struct Material {
   float densityKgM3, dynamicViscosityPaS, tensionNm, refractiveIndex;
@@ -25,7 +30,7 @@ struct Settings {
   int grid[4] = {nx, ny, nz, count};
   int screen[2] = {width, height};
   int pass = 0;
-  float angle = 0.46f, cellMeters = 0.1f, absorption = 1, dt = 1.f / 120,
+  float angle = 0.46f, spacing = cellMeters, absorption = 1, dt = 1.f / 120,
         elevation = 0.39f;
   Material material = water;
   float mouseX = 0, mouseY = 0, force = 0, zoom = 1;
@@ -79,9 +84,9 @@ void reset(Device device, DeviceMemory memory) {
   std::mt19937 engine(42);
   std::uniform_real_distribution<float> jitter(-0.02, 0.02);
   int index = 0;
-  for (int z = 0; z < 44; z++)
-    for (int y = 0; y < 52; y++)
-      for (int x = 0; x < 32; x++)
+  for (int z = 0; z < damDepth; z++)
+    for (int y = 0; y < damHeight; y++)
+      for (int x = 0; x < damWidth; x++)
         particles[index++] = {{1.25f + x * .5f + jitter(engine),
                                1.25f + y * .5f + jitter(engine),
                                1.25f + z * .5f + jitter(engine), 0.57f},
@@ -120,8 +125,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(memory);
   const auto filled = std::count_if(occupancy.begin(), occupancy.end(),
                                     [](int amount) { return amount > 0; });
-  const double rmsSpeed =
-      std::sqrt(speedSquared / count) * Settings{}.cellMeters;
+  const double rmsSpeed = std::sqrt(speedSquared / count) * cellMeters;
   std::cout << "Filled cells " << filled << " RMS speed " << rmsSpeed
             << " m/s\n";
   auto pixels =
@@ -156,7 +160,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   }
   if (isOil ? foam != 0 : (foam == 0 || spray == 0))
     throw std::runtime_error("Unexpected spray or foam");
-  if (meanX < 12 || meanY > 12)
+  if (meanX * cellMeters < 1.2 || meanY * cellMeters > 1.2)
     throw std::runtime_error("Dam break check failed");
 }
 void run(GLFWwindow *window, std::string_view mode) {
@@ -439,7 +443,7 @@ void run(GLFWwindow *window, std::string_view mode) {
       dispatch(4, cellCount);
       dispatch(3, cellCount);
       cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
-      for (int i = 0; i < 8; i++) {
+      for (int i = 0; i < pressureIterations; i++) {
         dispatch(0, cellCount / 2);
         dispatch(1, cellCount / 2);
       }

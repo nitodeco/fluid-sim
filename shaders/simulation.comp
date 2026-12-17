@@ -62,16 +62,17 @@ void transfer(int id, bool scatter) {
   if (spray)
     velocity = incoming - vec3(0, 9.81 * dt / cellMeters, 0);
   float foam = max(0.0, particles[id].velocity.w - dt * 1.15);
-  float speed = length(velocity);
+  float speed = length(velocity) * cellMeters;
   float agitation =
-      length(velocity - incoming + vec3(0, 9.81 * dt / cellMeters, 0));
+      length(velocity - incoming + vec3(0, 9.81 * dt / cellMeters, 0)) *
+      cellMeters;
   float aeration = 1.0 - smoothstep(0.01, 1.0, dynamicViscosity);
   if (exposed) {
     float breaking =
-        smoothstep(22, 58, speed) * smoothstep(1.5, 9.0, agitation);
-    foam = max(foam,
-               aeration * max(breaking,
-                              spray ? 0.65 * smoothstep(8, 30, speed) : 0.0));
+        smoothstep(2.2, 5.8, speed) * smoothstep(0.15, 0.9, agitation);
+    foam = max(foam, aeration *
+                         max(breaking,
+                             spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
   particles[id].position.w = spray ? 0.265 : (exposed ? 0.57 : 0.0);
   pos += velocity * dt;
@@ -79,7 +80,7 @@ void transfer(int id, bool scatter) {
   bvec3 collision = notEqual(pos, bounded);
   if (exposed && any(collision)) {
     float impact = length(mix(vec3(0), velocity, collision));
-    foam = max(foam, aeration * smoothstep(14, 65, impact));
+    foam = max(foam, aeration * smoothstep(1.4, 6.5, impact * cellMeters));
     if ((collision.x || collision.z) && !collision.y) {
       float scatterFactor = fract(float(id) * 0.618034);
       velocity.y += aeration * impact * 0.58 * scatterFactor * scatterFactor;
@@ -145,9 +146,10 @@ void main() {
           basis * vec3(mouse * vec2(screen) * vec2(1, -1), -focalLength()));
       vec3 offset = vec3(pos) + 0.5 - cameraEye(basis[2]);
       vec3 radial = offset - dot(offset, ray) * ray;
-      float influence = exp(-0.09 * dot(radial, radial));
-      velocity +=
-          force * dt * influence * vec3(-45 * radial.z, 560, 45 * radial.x);
+      float influence =
+          exp(-9.0 * cellMeters * cellMeters * dot(radial, radial));
+      velocity += force * dt * influence *
+                  vec3(-45 * radial.z, 56.0 / cellMeters, 45 * radial.x);
     }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
@@ -169,7 +171,7 @@ void main() {
     int excess = cells[id].weights.w - 8;
     pressure[id].z =
         divergence -
-        0.35 * (max(0, excess) + (interior ? 0.45 * min(0, excess) : 0.0));
+        0.35 * (max(0, excess) + (interior ? 0.39 * min(0, excess) : 0.0));
     pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
     vec3 velocity = cells[id].velocity.xyz;
