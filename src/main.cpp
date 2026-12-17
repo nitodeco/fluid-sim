@@ -87,14 +87,19 @@ void reset(Device device, DeviceMemory memory, bool dense) {
                                                dense ? 0.085 : 0.02);
   int index = 0;
   const int across = dense ? 4 : 2, deep = dense ? 5 : 2;
-  for (int z = 0; z < (nz - 2) * deep; z++)
-    for (int y = 0; y < damHeight * across / 2; y++)
-      for (int x = 0; x < damWidth * across / 2; x++)
+  const int columns = damWidth * across / 2, rows = damHeight * across / 2,
+            layers = (nz - 2) * deep;
+  for (int z = 0; z < layers; z++)
+    for (int y = 0; y < rows; y++)
+      for (int x = 0; x < columns; x++) {
+        const bool exterior = x == 0 || x == columns - 1 || y == 0 ||
+                              y == rows - 1 || z == 0 || z == layers - 1;
         particles[index++] = {{1 + (x + 0.5f) / across + jitter(engine),
                                1 + (y + 0.5f) / across + jitter(engine),
                                1 + (z + 0.5f) / deep + jitter(engine),
-                               dense ? 0.31f : 0.57f},
+                               exterior ? (dense ? 0.31f : 0.57f) : 0.f},
                               {}};
+      }
   device.unmapMemory(memory);
 }
 void check(Device device, DeviceMemory memory, DeviceMemory image,
@@ -103,6 +108,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
   const bool isOil = mode == "--oil", settled = mode == "--settle";
   int foam = 0, spray = 0;
+  float maxSprayRadius = 0;
   std::array<int, cellCount> occupancy{};
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
@@ -117,7 +123,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     if (!(p.velocity[3] >= 0 && p.velocity[3] <= 1))
       throw std::runtime_error("Invalid foam");
     foam += p.velocity[3] > 0.1f;
-    spray += p.position[3] > 0 && p.position[3] < 0.3f;
+    if (p.position[3] > 0 && p.position[3] < 0.3f) {
+      spray++;
+      maxSprayRadius = std::max(maxSprayRadius, p.position[3]);
+    }
     int cell = int(p.position[0]) +
                nx * (int(p.position[1]) + ny * int(p.position[2]));
     occupancy[cell]++;
@@ -146,9 +155,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     bright += green > 160;
     dark += green < 100;
   }
-  std::ofstream output(settled ? "settled.ppm"
-                       : isOil ? "oil.ppm"
-                               : "dam-break.ppm",
+  const std::string prefix = count == baseCount ? "light-" : "";
+  std::ofstream output(prefix + (settled ? "settled.ppm"
+                                 : isOil ? "oil.ppm"
+                                         : "dam-break.ppm"),
                        std::ios::binary);
   output << "P6\n" << width << " " << height << "\n255\n";
   for (int i = 0; i < width * height; i++)
@@ -159,6 +169,8 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
             << visible << " foam " << foam << " spray " << spray << "\n";
   if (!output || visible < 10000 || bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
+  if (maxSprayRadius > 0.12f)
+    throw std::runtime_error("Oversized spray");
   if (settled) {
     constexpr double restVolume = baseCount / 8.0;
     constexpr double expectedHeight = restVolume / ((nx - 2) * (nz - 2));
@@ -557,10 +569,12 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
   }
 }
 int main(int argc, char **argv) try {
-  bool dense = false;
+  bool dense = true;
   std::string_view mode;
   for (int i = 1; i < argc; i++) {
-    if (std::string_view(argv[i]) == "--dense")
+    if (std::string_view(argv[i]) == "--light")
+      dense = false;
+    else if (std::string_view(argv[i]) == "--dense")
       dense = true;
     else
       mode = argv[i];

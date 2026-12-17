@@ -153,20 +153,24 @@ void main() {
     float radius = worldRadius * focal / z;
     uint foam = uint(float(foamMask) * particles[id].velocity.w) |
                 (detached ? sprayFlag : 0u);
-    int range = int(ceil(radius));
-    for (int y = -range; y <= range; y++)
-      for (int x = -range; x <= range; x++) {
-        ivec2 pos = ivec2(point) + ivec2(x, y);
-        vec2 offset = (vec2(pos) + 0.5 - point) * z / focal;
-        float square = worldRadius * worldRadius - dot(offset, offset);
-        if (square <= 0 || any(lessThan(pos, ivec2(0))) ||
-            any(greaterThanEqual(pos, screen)))
+    ivec2 low = max(ivec2(ceil(point - radius - 0.5)), ivec2(0));
+    ivec2 high = min(ivec2(floor(point + radius - 0.5)), screen - 1);
+    float pixelSize = z / focal;
+    for (int y = low.y; y <= high.y; y++) {
+      float dy = (y + 0.5 - point.y) * pixelSize;
+      float rowRadiusSquared = worldRadius * worldRadius - dy * dy;
+      for (int x = low.x; x <= high.x; x++) {
+        float dx = (x + 0.5 - point.x) * pixelSize;
+        float square = rowRadiusSquared - dx * dx;
+        if (square <= 0)
           continue;
         float dz = sqrt(square);
-        atomicMin(pixels[indexOf(pos)].depth,
+        int pixel = y * screen.x + x;
+        atomicMin(pixels[pixel].depth,
                   (floatBitsToUint(z - dz) & 0xffffff00u) | foam);
-        atomicMax(pixels[indexOf(pos)].backDepth, floatBitsToUint(z + dz));
+        atomicMax(pixels[pixel].backDepth, floatBitsToUint(z + dz));
       }
+    }
     return;
   }
   if (id >= screen.x * screen.y)

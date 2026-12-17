@@ -76,14 +76,14 @@ void transfer(int id, bool scatter) {
   }
   velocity = clamp(velocity, vec3(-92), vec3(92));
   ivec3 cell = ivec3(pos);
-  int neighbors = 0;
+  int mask = cells[indexOf(cell)].momentum.x;
+  int neighbors = 6 - bitCount(mask);
   bool outer = false;
   for (int axis = 0; axis < 3; axis++) {
-    bool plus = liquid(indexOf(cell + axes[axis]));
-    bool minus = liquid(indexOf(cell - axes[axis]));
-    neighbors += int(plus) + int(minus);
     float coord = fract(pos[axis]);
-    outer = outer || (!plus && coord > 0.33) || (!minus && coord < 0.67);
+    int sides = (mask >> (axis * 2)) & 3;
+    outer = outer || ((sides & 1) != 0 && coord > 0.33) ||
+            ((sides & 2) != 0 && coord < 0.67);
   }
   int occupancy = cells[indexOf(cell)].weights.w;
   bool exposed = neighbors < 6 || occupancy < samplesPerCell / 3 + 1;
@@ -194,10 +194,9 @@ void main() {
           cells[lower].initial.xyz + cells[upper].initial.xyz - 2 * initial;
     }
     float diffusion = dt / (density * cellMeters * cellMeters);
-    vec3 velocity =
-        initial + vec3(0, -9.81 * dt / cellMeters, 0) +
-        diffusion * (min(dynamicViscosity, 0.16 / diffusion) * laplacian +
-                     tension * curvature * gradient / cellMeters);
+    vec3 velocity = initial + vec3(0, -9.81 * dt / cellMeters, 0) +
+                    diffusion * (dynamicViscosity * laplacian +
+                                 tension * curvature * gradient / cellMeters);
     if (force != 0) {
       mat3 basis = cameraBasis();
       vec3 ray = normalize(
@@ -221,6 +220,12 @@ void main() {
           cells[indexOf(next)].velocity[axis] - cells[id].velocity[axis];
       count += float(!wall(next, axis)) + float(!wall(pos, axis));
     }
+    int mask = 0;
+    for (int axis = 0; axis < 3; axis++) {
+      mask |= int(!liquid(indexOf(pos + axes[axis]))) << (axis * 2);
+      mask |= int(!liquid(indexOf(pos - axes[axis]))) << (axis * 2 + 1);
+    }
+    cells[id].momentum.x = mask;
     bool interior = true;
     for (int axis = 0; axis < 3; axis++) {
       interior = interior && fillAt(pos + axes[axis]) > 0 &&
