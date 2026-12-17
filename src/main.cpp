@@ -82,7 +82,7 @@ void reset(Device device, DeviceMemory memory) {
       for (int x = 0; x < 32; x++)
         particles[index++] = {{1.25f + x * .5f + jitter(engine),
                                1.25f + y * .5f + jitter(engine),
-                               1.25f + z * .5f + jitter(engine), 1},
+                               1.25f + z * .5f + jitter(engine), 0.57f},
                               {}};
   device.unmapMemory(memory);
 }
@@ -90,6 +90,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
            DeviceMemory surface, bool isOil) {
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  int foam = 0, spray = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
     auto &p = particles[i];
@@ -99,6 +100,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
             std::isfinite(p.velocity[axis])))
         throw std::runtime_error("Invalid particle");
     }
+    if (!(p.velocity[3] >= 0 && p.velocity[3] <= 1))
+      throw std::runtime_error("Invalid foam");
+    foam += p.velocity[3] > 0.1f;
+    spray += p.position[3] > 0 && p.position[3] < 0.3f;
     meanX += p.position[0] / count;
     meanY += p.position[1] / count;
   }
@@ -118,7 +123,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
       output.put(colors[4 * i + channel]);
   device.unmapMemory(image);
   std::cout << "Centroid " << meanX << ", " << meanY << " visible pixels "
-            << visible << "\n";
+            << visible << " foam " << foam << " spray " << spray << "\n";
+  if (isOil ? foam != 0 : (foam == 0 || spray == 0))
+    throw std::runtime_error("Unexpected spray or foam");
   if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
     throw std::runtime_error("Dam break check failed");
 }

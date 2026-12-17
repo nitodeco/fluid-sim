@@ -15,7 +15,8 @@ int indexOf(ivec2 pos) {
 }
 float depthAt(ivec2 pos, bool vertical) {
   int id = indexOf(pos);
-  return vertical ? pixels[id].horizontal : uintBitsToFloat(pixels[id].depth);
+  return vertical ? pixels[id].horizontal
+                  : uintBitsToFloat(pixels[id].depth & 0xffffff00u);
 }
 float filterDepth(ivec2 pos, bool vertical) {
   float center = depthAt(pos, vertical);
@@ -71,18 +72,21 @@ void main() {
     vec3 rel = particles[id].position.xyz - eye;
     float z = -dot(rel, back);
     vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
-    float radius = 0.57 * focal / z;
+    float worldRadius = particles[id].position.w;
+    float radius = worldRadius * focal / z;
+    uint foam = uint(255 * particles[id].velocity.w);
     int range = int(ceil(radius));
     for (int y = -range; y <= range; y++)
       for (int x = -range; x <= range; x++) {
         ivec2 pos = ivec2(point) + ivec2(x, y);
         vec2 offset = (vec2(pos) + 0.5 - point) * z / focal;
-        float square = 0.57 * 0.57 - dot(offset, offset);
+        float square = worldRadius * worldRadius - dot(offset, offset);
         if (square <= 0 || any(lessThan(pos, ivec2(0))) ||
             any(greaterThanEqual(pos, screen)))
           continue;
         float dz = sqrt(square);
-        atomicMin(pixels[indexOf(pos)].depth, floatBitsToUint(z - dz));
+        atomicMin(pixels[indexOf(pos)].depth,
+                  (floatBitsToUint(z - dz) & 0xffffff00u) | foam);
         atomicMax(pixels[indexOf(pos)].backDepth, floatBitsToUint(z + dz));
       }
     return;
@@ -119,6 +123,10 @@ void main() {
       color = mix(vec3(0.006, 0.12, 0.22), environment(world, transmission),
                   attenuation);
       color = mix(color, environment(world, reflection), fresnel);
+      float foam = float(pixels[id].depth & 255u) / 255;
+      float sun = clamp(dot(normal, normalize(vec3(-0.4, 0.8, 0.3))), 0, 1);
+      color =
+          mix(color, vec3(0.82, 0.94, 1) * (0.65 + 0.35 * sun), foam * 0.73);
       color +=
           vec3(1.7) *
           pow(max(0, dot(reflection, normalize(vec3(-0.4, 0.8, 0.3)))), 90);
