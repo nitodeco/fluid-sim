@@ -41,7 +41,8 @@ double Basin::random() {
 }
 Basin::Basin(uint32_t seed, double dischargeM3S, double manning)
     : initial(count), bed(count), deposit(count), visits(count), scar(count),
-      field(count), state(seed), discharge(dischargeM3S), roughness(manning) {
+      diffusion(count), field(count), state(seed), discharge(dischargeM3S),
+      roughness(manning) {
   if (!(discharge >= 100 && discharge <= 5000 && roughness >= .015 &&
         roughness <= .08))
     throw std::invalid_argument("Invalid discharge or Manning coefficient");
@@ -154,12 +155,24 @@ void Basin::migrate() {
     }
   course = resample(course);
 }
+constexpr double sandSize = .0018, relativeDensity = 1.65, skinFraction = .35;
+constexpr double activeSeconds = 365.25 * 86400 * .09 * yearStep;
+static double bedload(double shields, double span) {
+  double excess = std::max(0., shields - .047);
+  return 8. *
+         std::sqrt(relativeDensity * 9.81 * sandSize * sandSize * sandSize) *
+         excess * std::sqrt(excess) * span * activeSeconds / (1. - porosity);
+}
+constexpr int parcels = 64;
+constexpr double weightNew = .08;
+static double fractionOfFlow(double visits) {
+  return visits * weightNew / parcels;
+}
 void Basin::transport(double bulk) {
-  constexpr int parcels = 32;
 
   int mouth = int(course.back().x / spacing);
   for (int i = coast * width; i < count; i++)
-    visits[i] *= .955;
+    visits[i] *= 1. - weightNew;
   constexpr int dx[] = {0, 1, 1, 1, 0, -1, -1, -1};
   constexpr int dz[] = {1, 1, 0, -1, -1, -1, 0, 1};
   for (int n = 0; n < parcels; n++) {
@@ -169,20 +182,26 @@ void Basin::transport(double bulk) {
     while (true) {
       int index = z * width + x;
       double depth = std::max(0., -bed[index]);
-      double flux = visits[index] / (parcels / .045);
-      double fraction = std::clamp(.008 + .2 * depth - .085 * flux, .0004, .42);
-      double amount = std::min(remaining * fraction,
-                               std::max(0., (.85 - bed[index]) * area));
-      // Re-entrain only the deposited layer when concentrated flow exceeds
-      // capacity.
-      if (flux > .04 && bed[index] > -.65)
-        amount -= std::min({(bed[index] + .65) * area, deposit[index] * area,
-                            3. * (flux - .04)});
+      double flux = fractionOfFlow(visits[index]);
+      // Invert the wide-channel Manning relation, including marine backwater.
+      // Split local transport capacity between the parcels crossing this cell.
+      double q = flux * discharge / spacing;
+      double normal = std::pow(q * roughness / std::sqrt(.00055), .6);
+      double hydraulicDepth = std::max({.02, normal, depth});
+      double shear =
+          roughness * roughness * q * q / std::pow(hydraulicDepth, 7. / 3.);
+      double shields = skinFraction * shear / (relativeDensity * sandSize);
+      double equilibrium =
+          bedload(shields, spacing) / std::max(1., parcels * flux);
+      double amount =
+          std::max(-deposit[index] * area, (remaining - equilibrium) * .16);
       deposit[index] += amount / area;
       bed[index] += amount / area;
       remaining -= amount;
       visits[index] += 1;
-      if (remaining < .00001) {
+      if (depth > 2. && deposit[index] < .001 && remaining < 1.e-6) {
+        // The offshore plume has reached open water. Settle the residual
+        // locally.
         deposit[index] += remaining / area;
         bed[index] += remaining / area;
         remaining = 0;
@@ -199,11 +218,20 @@ void Basin::transport(double bulk) {
         int dest = index + width * dz[d] + dx[d];
         double momentum = dot(v, heading) / norm(v);
         double elevation = bed[dest];
-        double head = std::max(0., elevation);
+        // Include the previous step's free surface so a busy distributary
+        // raises head and can spill into an adjacent low channel.
+        double head = (std::max(0., elevation + field[dest].depth) -
+                       std::max(0., bed[index] + field[index].depth)) /
+                      norm(v);
+        double confinement = std::max(0., 1. - depth);
+
         double weight =
-            std::exp(std::clamp(3.05 * momentum - 3.1 * head + .06 * dz[d] +
-                                    .27 * std::min(1., visits[dest] / 85.),
-                                -10., 10.)) /
+            std::exp(std::clamp(
+                (1.7 + 1.35 * confinement) * momentum - 3.8 * head +
+                    .06 * dz[d] +
+                    .38 * confinement *
+                        std::min(1., fractionOfFlow(visits[dest]) / .1),
+                -10., 10.)) /
             norm(v);
         score += weight;
         if (random() * score < weight)
@@ -216,6 +244,30 @@ void Basin::transport(double bulk) {
                                     (best % 2 ? .25456 : .36);
     }
     loss += remaining;
+  }
+  // Pairwise downslope transport of the mobile layer. Closed lateral edges.
+  constexpr double diffusivity = 50.;
+  constexpr double factor = diffusivity * yearStep / area;
+  static_assert(4 * factor < 1);
+  for (int i = coast * width; i < count; i++) {
+    if (deposit[i] <= 0)
+      continue;
+    double outgoing = 0;
+    for (int neighbor : {i - 1, i + 1, i - width, i + width}) {
+      if (neighbor < coast * width || neighbor >= count ||
+          (neighbor == i - 1 && i % width == 0) ||
+          (neighbor == i + 1 && i % width == width - 1))
+        continue;
+      double move = factor * std::clamp(bed[i] - bed[neighbor], 0., deposit[i]);
+      diffusion[neighbor] += move;
+      outgoing += move;
+    }
+    diffusion[i] -= outgoing;
+  }
+  for (int i = coast * width; i < count; i++) {
+    deposit[i] += diffusion[i];
+    diffusion[i] = 0;
+    bed[i] = initial[i] + deposit[i];
   }
 }
 void Basin::raster() {
@@ -285,12 +337,8 @@ void Basin::advance(double supply, bool mobile) {
   double feed = supply * yearStep * 47000. / (1. - porosity);
   delivery += feed;
   // Limit net channel incision by the excess annual bedload capacity.
-  double d50 = .0018;
-  double shields = .35 * depth * slope / (1.65 * d50);
-  double capacity = 8. * std::sqrt(1.65 * 9.81 * d50 * d50 * d50) *
-                    std::pow(std::max(0., shields - .047), 1.5) * channelWidth;
-  double transportLimit =
-      capacity * (365.25 * 86400 * .09) * yearStep / (1. - porosity);
+  double shields = skinFraction * depth * slope / (relativeDensity * sandSize);
+  double transportLimit = bedload(shields, channelWidth);
   double cutFraction =
       cut > 0 ? std::clamp((transportLimit + fill * area - feed) / (cut * area),
                            0., 1.)
@@ -309,12 +357,14 @@ void Basin::advance(double supply, bool mobile) {
     v.elevation = float(bed[i]);
     v.change = -float(h);
     if (!v.discharge)
-      v.depth = float(h);
+      v.depth = float(std::max(h, -bed[i]));
   }
   transport(std::max(0., available - used));
   for (int i = coast * width; i < count; i++) {
-    field[i] = {float(bed[i]), float(std::max(0., -bed[i])), float(deposit[i]),
-                float(visits[i] / 230.)};
+    double q = fractionOfFlow(visits[i]) * discharge / spacing;
+    double normal = q > 0 ? std::pow(q * roughness / std::sqrt(.00055), .6) : 0;
+    field[i] = {float(bed[i]), float(std::max(normal, -bed[i])),
+                float(deposit[i]), float(fractionOfFlow(visits[i]))};
   }
 }
 double Basin::cycles() const {
@@ -325,7 +375,7 @@ Stats Basin::stats() const {
   double volume = 0, land = 0, front = 0;
   for (int i = width * coast; i < count; i++) {
     volume += deposit[i] * area;
-    if (bed[i] > 0) {
+    if (initial[i] <= 0 && bed[i] > 0) {
       land += area;
       front = std::max(front, (i / width - coast + 1) * spacing);
     }

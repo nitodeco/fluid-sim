@@ -19,7 +19,7 @@ struct Stats {
   int cutoffs;
 };
 class Basin {
-  std::vector<double> initial, bed, deposit, visits, scar;
+  std::vector<double> initial, bed, deposit, visits, scar, diffusion;
   std::vector<Point> course;
   std::vector<Sample> field;
   uint32_t state;

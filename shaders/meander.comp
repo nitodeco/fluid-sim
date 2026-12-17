@@ -72,14 +72,14 @@ void shade(int i) {
   ground *= vec3(1.11, 1.03, .92) * (.62 + .71 * max(0., dot(n, sun)));
   ground *= mix(vec3(.56, .59, .56), vec3(1), smoothstep(.0, 1., v.x));
   bool marine = p.y >= 50000.;
-  float mask = smoothstep(.02, .58, v.y);
+  float mask = smoothstep(.03, .48, v.y);
   vec3 sea =
       mix(vec3(.19, .57, .60), vec3(.025, .16, .28), smoothstep(0., 10., v.y));
   vec3 inland = mix(vec3(.29, .54, .56), vec3(.029, .162, .225),
                     smoothstep(0., 3.2, v.y));
   float concentration = float(parcels[address(ivec2(p / cellMeters))]) *
                         float(terrainStride) * 8. / float(samplesPerCell);
-  vec3 water = marine ? mix(sea, vec3(.52, .56, .4), clamp(v.w * .53, 0., .85))
+  vec3 water = marine ? mix(sea, vec3(.52, .56, .4), clamp(v.w * 1.2, 0., .64))
                       : inland * (.86 + .15 * clamp(concentration, 0., 2.));
   if (!marine && v.w < .001)
     water *= vec3(.82, .98, .79);
@@ -102,6 +102,7 @@ void main() {
     return;
   }
   if (pass == 1) {
+    i += int(gl_GlobalInvocationID.y) * 131072;
     if (i < samplesPerCell)
       advect(i);
     return;
