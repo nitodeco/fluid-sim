@@ -1,11 +1,13 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <random>
 #include <string_view>
+#include <vector>
 #include <vulkan/vulkan.hpp>
 
 using namespace vk;
@@ -114,7 +116,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
     throw std::runtime_error("Dam break check failed");
 }
-void run(GLFWwindow *window, bool smoke = false) {
+void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
   std::vector<const char *> extensions = {
       VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
   if (window) {
@@ -233,8 +235,13 @@ void run(GLFWwindow *window, bool smoke = false) {
   bool spaceHeld = false;
   auto previous = start;
   double accumulated = 0;
-  while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12)
-                : steps < 120) {
+  std::vector<double> timings;
+  const bool timed = profile || !window;
+  const int frameLimit = profile ? 180 : 30;
+  while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
+                      (!profile || steps < frameLimit * 4)
+                : steps < frameLimit * 4) {
+    auto frameStart = std::chrono::steady_clock::now();
     if (window) {
       glfwPollEvents();
       if (glfwGetKey(window, GLFW_KEY_ESCAPE))
@@ -284,8 +291,8 @@ void run(GLFWwindow *window, bool smoke = false) {
                      accumulated +
                          std::chrono::duration<double>(now - previous).count());
     previous = now;
-    int stepCount = window && !smoke ? int(accumulated / settings.dt) : 2;
-    if (window && !smoke)
+    int stepCount = !timed && !smoke ? int(accumulated / settings.dt) : 4;
+    if (!timed && !smoke)
       accumulated -= stepCount * settings.dt;
     for (int substep = 0; substep < stepCount; substep++) {
       dispatch(0, cellCount);
@@ -341,13 +348,22 @@ void run(GLFWwindow *window, bool smoke = false) {
       queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), nullptr);
     }
     queue.waitIdle();
+    if (timed)
+      timings.push_back(std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - frameStart)
+                            .count());
+  }
+  if (timed && !timings.empty()) {
+    std::sort(timings.begin(), timings.end());
+    double elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+            .count();
+    std::cout << steps << " steps, " << timings.size() << " frames, "
+              << timings.size() / elapsed << " fps, p95 "
+              << timings[timings.size() * 95 / 100] << " ms, "
+              << steps * settings.dt / elapsed << "x real time\n";
   }
   if (!window) {
-    std::cout << steps << " steps, 60 frames in "
-              << std::chrono::duration<double>(
-                     std::chrono::steady_clock::now() - start)
-                     .count()
-              << " seconds\n";
     check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory);
   }
 }
@@ -367,7 +383,8 @@ int main(int argc, char **argv) try {
       nullptr, nullptr);
   if (!window)
     throw std::runtime_error("Window creation failed");
-  run(window, argc == 2 && std::string_view(argv[1]) == "--smoke");
+  run(window, argc == 2 && std::string_view(argv[1]) == "--smoke",
+      argc == 2 && std::string_view(argv[1]) == "--profile");
   glfwDestroyWindow(window);
   glfwTerminate();
 } catch (const std::exception &error) {
