@@ -68,27 +68,54 @@ void shade(int i) {
   vec2 d = vec2(cellMeters, 0);
   vec2 slope = vec2(sampleField(p - d).x - sampleField(p + d).x,
                     sampleField(p - d.yx).x - sampleField(p + d.yx).x);
-  vec3 n = normalize(vec3(slope.x * 4., 1., slope.y * 4.));
+  vec3 n = normalize(vec3(slope.x, 2. * cellMeters, slope.y));
   vec3 sun = normalize(vec3(.32, .54, -.74));
   vec3 ground = sand(p / 5700.) * .48 +
                 sand(mat2(.8, .6, -.6, .8) * p / 16500.) * .36 +
                 sand(p / 830.) * .16;
-  ground *= vec3(1.11, 1.03, .92) * (.62 + .71 * max(0., dot(n, sun)));
-  ground *= mix(vec3(.56, .59, .56), vec3(1), smoothstep(.0, 1., v.x));
+  ground = pow(ground, vec3(2.2)) * vec3(1.11, 1.03, .92) *
+           (.42 + 1.15 * max(0., dot(n, sun)));
+  ground *= mix(vec3(.36, .43, .43), vec3(1), smoothstep(.0, 1., v.x));
   bool marine = p.y >= 50000.;
-  float mask = smoothstep(.03, .48, v.y);
-  vec3 sea =
-      mix(vec3(.19, .57, .60), vec3(.025, .16, .28), smoothstep(0., 10., v.y));
-  vec3 inland = mix(vec3(.29, .54, .56), vec3(.029, .162, .225),
-                    smoothstep(0., 3.2, v.y));
-  float concentration = float(parcels[address(ivec2(p / cellMeters))]) *
-                        float(terrainStride) * 8. / float(samplesPerCell);
-  vec3 water = marine ? mix(sea, vec3(.52, .56, .4), clamp(v.w * 1.2, 0., .64))
-                      : inland * (.86 + .15 * clamp(concentration, 0., 2.));
-  if (!marine && v.w < .001)
-    water *= vec3(.82, .98, .79);
-  vec3 color = mix(ground, water, mask);
-  if (calm != 0) {
+  bool eventFlow = texelsPerAxis == 0;
+  float mask = smoothstep(.002, .12, v.y);
+  vec2 surfaceSlope =
+      slope + vec2(sampleField(p - d).y - sampleField(p + d).y,
+                   sampleField(p - d.yx).y - sampleField(p + d.yx).y);
+  vec3 normal =
+      normalize(vec3(surfaceSlope.x, 2. * cellMeters, surfaceSlope.y));
+  vec3 ray = normalize(dir);
+  float incidence = clamp(dot(-ray, normal), 0., 1.);
+  vec3 transmitted = refract(ray, normal, 1. / 1.333);
+  float path = v.y * (1. / max(.1, -transmitted.y) +
+                      1. / max(.1, -refract(-sun, normal, 1. / 1.333).y));
+  float fresnel = .02037 + .97963 * pow(1. - incidence, 5.);
+  vec3 reflected = reflect(ray, normal);
+  vec3 sky =
+      mix(vec3(.85, .89, .92), vec3(.17, .37, .64), sqrt(max(0., reflected.y)));
+  float speed = eventFlow ? v.w : 0.;
+  float exponent = mix(1800., 120., smoothstep(.0, 2., speed));
+  sky += vec3(1., .92, .78) * (.06 * exponent) *
+         pow(max(0., dot(reflected, sun)), exponent);
+  float river = marine ? (eventFlow ? 0. : clamp(v.w * 3., 0., 1.)) : 1.;
+  vec3 attenuation = mix(vec3(.44, .15, .105), vec3(1.18, .75, .66), river);
+  vec3 scatter = mix(vec3(.005, .065, .09), vec3(.028, .073, .065), river);
+  vec3 water =
+      mix(mix(scatter, ground * .67, exp(-attenuation * path)), sky, fresnel);
+  if (!marine && !eventFlow) {
+    float concentration = float(parcels[address(ivec2(p / cellMeters))]) *
+                          float(terrainStride) * 8. / float(samplesPerCell);
+    water *= .96 + .04 * clamp(concentration, 0., 2.);
+  }
+  vec3 color = pow(max(vec3(0), mix(ground, water, mask)), vec3(1. / 2.2));
+  if (calm == 2) {
+    float t = clamp(speed / 3., 0., 1.);
+    color =
+        mix(ground * .42,
+            mix(mix(vec3(.02, .12, .28), vec3(.08, .82, .78), min(1., t * 2.)),
+                vec3(1., .72, .15), max(0., 2. * t - 1.)),
+            smoothstep(.0, .01, v.y));
+  } else if (calm != 0) {
     color = mix(vec3(.16, .18, .2),
                 v.z < 0. ? vec3(.98, .34, .11) : vec3(.04, .83, .72),
                 1. - exp(-abs(v.z) * .76));

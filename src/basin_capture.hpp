@@ -1,22 +1,48 @@
+#include "flood.hpp"
 #pragma once
 #include "basin.hpp"
 #include "font.hpp"
 #include <format>
 #include <string_view>
 namespace basin {
-inline void caption(uint32_t *frame, Stats stats, unsigned seed) {
+inline auto writer(uint32_t *frame) {
   constexpr int stride = 1280;
-  auto text = [&](int x, int y, int scale, uint32_t color,
-                  std::string_view message) {
-    for (auto letter : message) {
-      uint64_t mask = bitmap::glyph(letter);
-      for (int j = 0; j < 7 * scale; j++)
-        for (int k = 0; k < 5 * scale; k++)
-          if ((mask >> (8 * (k / scale) + j / scale)) & 1)
-            frame[(y + j) * stride + x + k] = color;
-      x += 6 * scale;
-    }
-  };
+  return
+      [=](int x, int y, int scale, uint32_t color, std::string_view message) {
+        for (auto letter : message) {
+          uint64_t mask = bitmap::glyph(letter);
+          for (int j = 0; j < 7 * scale; j++)
+            for (int k = 0; k < 5 * scale; k++)
+              if ((mask >> (8 * (k / scale) + j / scale)) & 1)
+                frame[(y + j) * stride + x + k] = color;
+          x += 6 * scale;
+        }
+      };
+}
+inline void floodCaption(uint32_t *frame, EventBalance b, Climate forcing,
+                         double storm) {
+  auto text = writer(frame);
+  constexpr uint32_t white = 0xfff0f3f5, cyan = 0xff62e4d7, muted = 0xff93adc1;
+  text(50, 74, 2, muted,
+       "DEPTH AVERAGED SPEED   /   FIXED BED   /   50 M CELLS");
+  text(50, 119, 5, white, std::format("STORM  {:03.0f} S", b.seconds));
+  text(765, 120, 2, cyan, std::format("NET RAIN {:.1f} MM PER HOUR", storm));
+  text(765, 151, 2, white,
+       std::format("TIDE {:.2f} M   CURRENT {:.2f} M/S", forcing.tideM,
+                   forcing.currentMS));
+  text(50, 617, 2, muted, "RAIN VOLUME");
+  text(458, 617, 2, muted, "RIVER INPUT");
+  text(850, 617, 2, muted, "NET OCEAN INPUT");
+  text(50, 659, 3, white, std::format("{:.0f} M3", b.rain));
+  text(458, 659, 3, white, std::format("{:.0f} M3", b.inflow));
+  text(850, 659, 3, white, std::format("{:.0f} M3", b.ocean));
+  text(50, 739, 2, 0xff5585bb, "DARK BLUE   0 M/S");
+  text(458, 739, 2, cyan, "TEAL   1.5 M/S");
+  text(850, 739, 2, 0xffffb829, "GOLD   3 M/S OR MORE");
+}
+inline void caption(uint32_t *frame, Stats stats, unsigned seed) {
+  auto text = writer(frame);
+  constexpr int stride = 1280;
   constexpr uint32_t white = 0xfff0f3f5, cyan = 0xff62e4d7, muted = 0xff93adc1;
   text(50, 74, 2, muted,
        std::format("50 KM FLOODPLAIN   /   TERRAIN SEED {}", seed));

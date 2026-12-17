@@ -1,7 +1,9 @@
 #include "basin.hpp"
 #include "basin_capture.hpp"
 #include "creek.hpp"
+#include "flood.hpp"
 #include "refuel_display.hpp"
+#include "survey.hpp"
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -359,9 +361,10 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
 }
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate, const cryo::Case &transferCase, int startYears,
-          unsigned terrainSeed, basin::Climate climate) {
+          unsigned terrainSeed, basin::Climate climate, double storm,
+          const std::string &survey, double inlet) {
   const bool meander = scene == Scene::Meander;
-  const bool record = mode == "--timelapse";
+  const bool record = mode == "--timelapse" || mode == "--flood-video";
   const bool stream = scene == Scene::Creek || meander;
   const bool bay = scene == Scene::Bay || stream;
   const bool refuel = scene == Scene::Refuel;
@@ -410,6 +413,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.samplesPerCell = 4;
   }
   std::optional<basin::Basin> river;
+  std::optional<basin::Flood> flood;
+  bool eventMode = storm >= 0, eventHeld = false;
   const int parcelCount = samples == 8000  ? 67108864
                           : samples == 8   ? 262144
                           : samples >= 800 ? 33554432
@@ -580,7 +585,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     creek::load(true, static_cast<uint32_t *>(
                           device->mapMemory(env, 0, VK_WHOLE_SIZE)));
     device->unmapMemory(env);
-    std::cout << parcelCount << " channel tracers\n";
+    if (!eventMode)
+      std::cout << parcelCount << " channel tracers\n";
   } else if (bay) {
     for (size_t bytes :
          {size_t(cellCount) * 16, size_t(cellCount) * 16,
@@ -798,16 +804,25 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         steps = 0;
         settings.targetX = meander ? 9600 : 0;
         settings.targetZ = meander ? 37000 : 0;
-        if (meander)
+        if (meander) {
           river.emplace(terrainSeed, 1150, .031, climate);
+          flood.reset();
+        }
         parity = 0;
-        if (!bay && !refuel)
+        if (!bay && !refuel && !stream)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
       }
       if (meander) {
+        bool pressed = glfwGetKey(window, GLFW_KEY_F);
+        if (pressed && !eventHeld && survey.empty()) {
+          eventMode = !eventMode;
+          flood.reset();
+          initialize = true;
+        }
+        eventHeld = pressed;
         bool down = glfwGetKey(window, GLFW_KEY_W);
-        if (down && !waterHeld)
+        if (down && !waterHeld && !eventMode)
           waterClock = !waterClock;
         waterHeld = down;
       }
@@ -820,7 +835,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                      glfwGetKey(window, meander ? GLFW_KEY_LEFT_BRACKET
                                                 : GLFW_KEY_DOWN)),
             .25f, 1.5f);
-        settings.calm = glfwGetKey(window, GLFW_KEY_E);
+        settings.calm = meander && eventMode && glfwGetKey(window, GLFW_KEY_V)
+                            ? 2
+                            : glfwGetKey(window, GLFW_KEY_E);
         settings.zoom = std::clamp(settings.zoom, meander ? .78f : 1.f,
                                    meander ? 75.f : 3.f);
       }
@@ -922,6 +939,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               river->year(),
                               waterClock ? "Reference flow" : "Morphology",
                               titleFrames / seconds, settings.gateOpen * 100);
+        if (flood)
+          title = std::format("Flood {:.1f} s | Net rain {:.1f} mm/h | Hold V "
+                              "speed 0-3 m/s | E bed change",
+                              flood->balance().seconds, std::max(0., storm));
         if (refuel)
           title = std::format(
               "Liquid nitrogen | {:.0f} FPS | F1-F10 scenes | R reset",
@@ -1038,14 +1059,30 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     if (meander) {
       double turns = 0;
-      for (int k = 0; k < stepCount * (record ? 5 * basin::stepsPerYear : 1);
-           k++) {
-        if (!waterClock || river->channel().empty())
-          river->advance(settings.gateOpen);
-        turns += river->cycles() *
-                 (waterClock ? settings.dt / (basin::yearStep * 365.25 * 86400)
-                             : 1.);
-      }
+      if (eventMode) {
+        if (!flood) {
+          if (!survey.empty())
+            flood.emplace(basin::readSurvey(survey), climate,
+                          std::max(0., storm), inlet);
+          else {
+            if (river->channel().empty())
+              river->advance(settings.gateOpen);
+            flood.emplace(river->map(), climate, std::max(0., storm),
+                          river->stats().flowM3S);
+          }
+        }
+        if (stepCount)
+          flood->advance(stepCount);
+      } else
+        for (int k = 0; k < stepCount * (record ? 5 * basin::stepsPerYear : 1);
+             k++) {
+          if (!waterClock || river->channel().empty())
+            river->advance(settings.gateOpen);
+          turns +=
+              river->cycles() *
+              (waterClock ? settings.dt / (basin::yearStep * 365.25 * 86400)
+                          : 1.);
+        }
       steps += stepCount;
       const auto &channel = river->channel();
       if (channel.size() > 8192)
@@ -1053,7 +1090,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       auto memory = *buffers[slot].memory;
       auto map = static_cast<basin::Sample *>(
           device->mapMemory(memory, 0, VK_WHOLE_SIZE));
-      std::memcpy(map, river->map().data(),
+      std::memcpy(map, flood ? flood->map().data() : river->map().data(),
                   basin::count * sizeof(basin::Sample));
       for (size_t j = 0; j < channel.size(); j++)
         map[basin::count + j] = {float(channel[j].x), float(channel[j].z), 0,
@@ -1062,11 +1099,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       settings.simulationSeconds = river->year();
       settings.terrainStride = int(channel.size());
       settings.offshore = float(turns);
+      if (flood && record)
+        settings.calm = 2;
+      settings.texelsPerAxis = flood ? 0 : 1;
       settings.raysPerAxis = initialize && !channel.empty();
       initialize = channel.empty();
       currentPipeline = "basin";
       dispatch(0, cellCount);
-      if (channel.size() > 1)
+      if (!flood && channel.size() > 1)
         dispatch(1, parcelCount);
       dispatch(2, pixelCount);
     } else if (refuel) {
@@ -1221,7 +1261,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       size_t bytes = size_t(pixelCount) * 4;
       std::vector<uint32_t> capture(pixelCount);
       std::memcpy(capture.data(), source, bytes);
-      basin::caption(capture.data(), river->stats(), terrainSeed);
+      if (flood)
+        basin::floodCaption(capture.data(), flood->balance(), climate, storm);
+      else
+        basin::caption(capture.data(), river->stats(), terrainSeed);
       bool written = std::fwrite(capture.data(), 1, bytes, stdout) == bytes;
       device->unmapMemory(memory);
       if (!written)
@@ -1288,8 +1331,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     std::cout << steps << " steps, " << timings.size() << " frames, "
               << timings.size() / elapsed << " fps, p95 "
               << timings[timings.size() * 95 / 100] << " ms, "
-              << steps * (meander ? basin::yearStep : settings.dt) / elapsed
-              << (meander ? " model years/s\n" : "x real time\n");
+              << (flood ? flood->balance().seconds
+                        : steps * (meander ? basin::yearStep : settings.dt)) /
+                     elapsed
+              << (meander && !flood ? " model years/s\n" : "x real time\n");
   }
   if (!window && refuel) {
     auto pixels = static_cast<const unsigned char *>(
@@ -1316,10 +1361,19 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           device->mapMemory(*buffers[i].memory, 0, VK_WHOLE_SIZE));
     };
     if (meander) {
+      if (flood) {
+        auto b = flood->balance();
+        std::cout << "Event seconds " << b.seconds << " rainfall m3 " << b.rain
+                  << " net ocean m3 " << b.ocean << " water residual m3 "
+                  << b.residual << "\n";
+        if (!(std::abs(b.residual) < .01))
+          throw std::runtime_error("Event water balance failed");
+      }
       auto stats = river->stats();
-      std::cout << "Year " << stats.year << " sinuosity " << stats.sinuosity
-                << " new land " << stats.landKm2 << " km2, sediment residual "
-                << stats.errorM3 << " m3\n";
+      if (survey.empty())
+        std::cout << "Year " << stats.year << " sinuosity " << stats.sinuosity
+                  << " new land " << stats.landKm2 << " km2, sediment residual "
+                  << stats.errorM3 << " m3\n";
       if (!(std::abs(stats.errorM3) < .01))
         throw std::runtime_error("Basin conservation failed");
       auto counts = static_cast<const uint32_t *>(
@@ -1328,7 +1382,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (int i = 0; i < cellCount; i++)
         parcels += counts[i];
       device->unmapMemory(*buffers[4].memory);
-      if (parcels != unsigned(parcelCount))
+      if (parcels != (flood ? 0u : unsigned(parcelCount)))
         throw std::runtime_error("Lost tracer parcels");
     } else {
       creek::check(read(parity), read(2), read(4 + parity), cellCount,
@@ -1410,6 +1464,8 @@ int main(int argc, char **argv) try {
   int samples = 0, startYears = 0;
   unsigned terrainSeed = 17;
   basin::Climate climate;
+  double storm = -1, inlet = 1150;
+  std::string survey;
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
@@ -1420,7 +1476,10 @@ int main(int argc, char **argv) try {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
              "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
-             "--rain mm/year --current m/s --tide amplitude_m\n"
+             "--rain mm/year --current m/s --tide amplitude_m [--storm "
+             "mm/hour] [--survey FILE --inlet m3/s]\n"
+             "  --meander --storm mm/hour --flood-video writes 600 BGRA speed "
+             "frames\n"
              "  --meander --timelapse writes 600 raw 1280x800 BGRA frames to "
              "stdout\n"
              "  F12 --creek    Alpine creek with mobile sediment\n"
@@ -1438,7 +1497,20 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--rain" || arg == "--current" || arg == "--tide") {
+    if (arg == "--survey" || arg == "--inlet") {
+      if (++i >= argc)
+        throw std::runtime_error("Missing flood input");
+      if (arg == "--survey")
+        survey = argv[i];
+      else
+        inlet = cryo::number(argv[i]);
+    } else if (arg == "--storm") {
+      if (++i >= argc)
+        throw std::runtime_error("Expected net storm intensity");
+      storm = cryo::number(argv[i]);
+      if (!(storm >= 0 && storm <= 500))
+        throw std::runtime_error("Storm must be 0..500 mm/h");
+    } else if (arg == "--rain" || arg == "--current" || arg == "--tide") {
       if (++i >= argc)
         throw std::runtime_error("Missing forcing value");
       double value = cryo::number(argv[i]);
@@ -1511,12 +1583,28 @@ int main(int argc, char **argv) try {
     else
       mode = argv[i];
   }
+  if (!survey.empty() && (storm < 0 || startYears || climate.rainMmYear != 0))
+    throw std::runtime_error(
+        "Use --survey with --storm and no --years or --rain");
+  if (!(inlet >= 0 && inlet <= 10000) || (inlet != 1150 && survey.empty()))
+    throw std::runtime_error("Use --inlet 0..10000 with --survey");
+  if (storm >= 0 && (scene != Scene::Meander || mode == "--timelapse"))
+    throw std::runtime_error(
+        "Use --storm with --meander outside timelapse mode");
+  if (mode == "--flood-video") {
+    if (scene != Scene::Meander || storm < 0)
+      throw std::runtime_error("Use --meander --storm mm/hour --flood-video");
+    std::cout.rdbuf(std::cerr.rdbuf());
+    run(nullptr, mode, samples, scene, gate, transferCase, startYears,
+        terrainSeed, climate, storm, survey, inlet);
+    return std::fflush(stdout) == 0 ? 0 : 1;
+  }
   if (mode == "--timelapse") {
     if (scene != Scene::Meander || startYears)
       throw std::runtime_error("Use --meander --timelapse without --years");
     std::cout.rdbuf(std::cerr.rdbuf());
     run(nullptr, mode, samples, scene, gate, transferCase, 0, terrainSeed,
-        climate);
+        climate, storm, survey, inlet);
     return std::fflush(stdout) == 0 ? 0 : 1;
   }
   if (mode == "--gate-cycle")
@@ -1528,7 +1616,7 @@ int main(int argc, char **argv) try {
       mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
       mode == "--settle") {
     run(nullptr, mode, samples, scene, gate, transferCase, startYears,
-        terrainSeed, climate);
+        terrainSeed, climate, storm, survey, inlet);
     return 0;
   }
   if (!glfwInit())
@@ -1543,8 +1631,9 @@ int main(int argc, char **argv) try {
   if (!window)
     throw std::runtime_error("Window creation failed");
   while (true) {
-    Scene selected = run(window, mode, samples, scene, gate, transferCase,
-                         startYears, terrainSeed, climate);
+    Scene selected =
+        run(window, mode, samples, scene, gate, transferCase, startYears,
+            terrainSeed, climate, storm, survey, inlet);
     if (selected == scene)
       break;
     scene = selected;
