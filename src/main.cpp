@@ -287,6 +287,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   const int count = volumeCells * samples;
   Scene nextScene = scene;
   bool initialize = true;
+  // Dense substeps gather particles for the next substep during the move.
+  bool primeAccumulators = false;
   Settings cachedView;
   constexpr int stepRate = 120;
   const int stepsPerFrame = stepRate / 30;
@@ -411,7 +413,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       allocate(*device, gpu, count * sizeof(uint32_t)),
       allocate(*device, gpu,
                (cellCount + count + sortBlocks) * sizeof(uint32_t)),
-      allocate(*device, gpu, count * sizeof(uint32_t))};
+      allocate(*device, gpu, count * sizeof(uint32_t)),
+      allocate(*device, gpu, cellCount * 4 * sizeof(int32_t))};
   // Sorting alternates particle storage between these binding pairs.
   constexpr std::array<std::pair<unsigned, unsigned>, 2> sortedPairs = {
       std::pair{0u, 11u}, std::pair{12u, 14u}};
@@ -654,6 +657,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     if (initialize) {
       dispatch(9, count);
       initialize = false;
+      primeAccumulators = dense;
     }
     auto now = std::chrono::steady_clock::now();
     accumulated =
@@ -685,8 +689,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                              sets[parity], {});
     }
     for (int substep = 0; substep < stepCount; substep++) {
+      if (primeAccumulators) {
+        dispatch(16, cellCount);
+        dispatch(1, count);
+        primeAccumulators = false;
+      }
       dispatch(0, cellCount);
-      dispatch(1, count);
+      if (!dense)
+        dispatch(1, count);
       if (dense)
         dispatch(7, cellCount);
       dispatch(2, cellCount);

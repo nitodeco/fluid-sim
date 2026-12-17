@@ -12,6 +12,9 @@ struct Cell {
 };
 layout(std430, binding = 1) buffer Cells { Cell cells[]; };
 layout(std430, binding = 4) buffer Projection { vec4 pressure[]; };
+// Dense particle momentum and count for the next substep, gathered while
+// particles move.
+layout(std430, binding = 15) buffer Accumulators { ivec4 accumulators[]; };
 const ivec3 axes[3] = ivec3[](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
 int indexOf(ivec3 pos) {
   pos = clamp(pos, ivec3(0), grid.xyz - 1);
@@ -294,7 +297,7 @@ void sortParticles(int id) {
 }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
-  if (pass >= 10) {
+  if (pass >= 10 && pass <= 15) {
     sortParticles(id);
     return;
   }
@@ -331,31 +334,37 @@ void main() {
     }
     return;
   }
-  if (pass == 1 && samplesPerCell > 8) {
+  if (pass == 1 || pass == 6) {
     bool valid = id < grid.w;
+    if (valid && (pass == 6 || samplesPerCell <= 8))
+      transfer(id, pass == 1);
+    if (samplesPerCell <= 8)
+      return;
+    // Dense particles gather into the next substep's grid as they move.
+    // Reading back the stored particle keeps the packed quantization exact.
     Particle particle = readParticle(min(id, grid.w - 1));
     int cell = indexOf(ivec3(particle.position.xyz));
     ivec4 total = ivec4(round(particle.velocity.xyz * momentumScale()), 1);
     if (groupKey(cell, valid, total).leads) {
-      atomicAdd(cells[cell].weights.w, total.w);
-      atomicAdd(cells[cell].momentum.x, total.x);
-      atomicAdd(cells[cell].momentum.y, total.y);
-      atomicAdd(cells[cell].momentum.z, total.z);
+      atomicAdd(accumulators[cell].x, total.x);
+      atomicAdd(accumulators[cell].y, total.y);
+      atomicAdd(accumulators[cell].z, total.z);
+      atomicAdd(accumulators[cell].w, total.w);
     }
-    return;
-  }
-  if (pass == 1 || pass == 6) {
-    if (id < grid.w)
-      transfer(id, pass == 1);
     return;
   }
   if (id >= grid.x * grid.y * grid.z)
     return;
   ivec3 pos = ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
   if (pass == 0) {
-    cells[id].momentum = ivec4(0);
-    cells[id].weights = ivec4(0);
+    ivec4 gathered = samplesPerCell > 8 ? accumulators[id] : ivec4(0);
+    cells[id].momentum = ivec4(gathered.xyz, 0);
+    cells[id].weights = ivec4(0, 0, 0, gathered.w);
+    if (samplesPerCell > 8)
+      accumulators[id] = ivec4(0);
     pressure[id] = vec4(0);
+  } else if (pass == 16) {
+    accumulators[id] = ivec4(0);
   } else if (pass == 7) {
     // Reconstruct face velocities from the momentum of the two adjacent cells.
     vec3 faces;
