@@ -403,7 +403,11 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
   const bool replay = mode == "--realtime";
   auto titleStart = start;
   int titleFrames = 0;
-  const int frameLimit = profile ? 180 : mode == "--settle" ? 300 : 30;
+  const bool gateCycle = mode == "--gate-cycle";
+  const int frameLimit = profile              ? 180
+                         : mode == "--settle" ? 300
+                         : gateCycle          ? 120
+                                              : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * stepsPerFrame) &&
                       (!replay || steps < 10 * stepRate)
@@ -434,11 +438,11 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
         settings.force = seconds > 1 ? 1 : 0;
         settings.angle = 0.46f + seconds * 0.32f;
       }
-      if (glfwGetKey(window, GLFW_KEY_F1))
+      if (glfwGetKey(window, GLFW_KEY_F1) || glfwGetKey(window, GLFW_KEY_T))
         nextScene = Scene::Tank;
-      if (glfwGetKey(window, GLFW_KEY_F2))
+      if (glfwGetKey(window, GLFW_KEY_F2) || glfwGetKey(window, GLFW_KEY_V))
         nextScene = Scene::River;
-      if (glfwGetKey(window, GLFW_KEY_F3))
+      if (glfwGetKey(window, GLFW_KEY_F3) || glfwGetKey(window, GLFW_KEY_D))
         nextScene = Scene::Dam;
       if (nextScene != scene)
         break;
@@ -487,7 +491,7 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
     if (window && !timed) {
       double seconds =
           std::chrono::duration<double>(frameStart - titleStart).count();
-      if (seconds >= 0.5) {
+      if (seconds >= (scene == Scene::Dam ? 0.1 : 0.5)) {
         auto title = std::format(
             "Fluid | {} | {} | Mouse lift/push | Arrows orbit | +/- zoom | R "
             "reset | Space pause",
@@ -569,6 +573,10 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
         !timed && !smoke ? int(accumulated / settings.dt) : stepsPerFrame;
     if (!timed && !smoke)
       accumulated -= stepCount * settings.dt;
+    if (gateCycle)
+      settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
+                          : steps < 2 * stepRate                    ? 0.25f
+                                                                    : 1.f;
     for (int substep = 0; substep < stepCount; substep++) {
       dispatch(0, cellCount);
       dispatch(1, count);
@@ -680,12 +688,14 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       device->unmapMemory(*buffers[10].memory);
       std::cout << "Outlet " << exited << " gate crossings " << crossed
                 << " closed leaks " << leaks << "\n";
-      if (leaks || (scene == Scene::River && !exited) ||
-          (scene == Scene::Dam &&
-           ((gate == 0 && crossed) || (gate >= 0.1f && !crossed))))
+      if (leaks || (gateCycle && !crossed) ||
+          (scene == Scene::River &&
+           (!exited || (mode == "--settle" && exited < uint32_t(count)))) ||
+          (scene == Scene::Dam && !gateCycle &&
+           ((gate == 0 && (crossed || exited)) || (gate >= 0.1f && !crossed))))
         throw std::runtime_error("Invalid valley flow");
-    } else
-      checkPressure(*device, *buffers[1].memory, cellCount);
+    }
+    checkPressure(*device, *buffers[1].memory, cellCount);
     check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
           mode, settings);
   }
@@ -704,7 +714,9 @@ int main(int argc, char **argv) try {
       scene = Scene::Tank;
     else if (arg == "--dam")
       scene = Scene::Dam;
-    else if (arg == "--gate" && i + 1 < argc) {
+    else if (arg == "--gate") {
+      if (i + 1 == argc)
+        throw std::runtime_error("--gate requires a percentage");
       std::string value = argv[++i];
       size_t used;
       gate = std::stof(value, &used) / 100.f;
@@ -717,8 +729,10 @@ int main(int argc, char **argv) try {
     else
       mode = argv[i];
   }
-  if (mode == "--benchmark" || mode == "--breakdown" || mode == "--oil" ||
-      mode == "--settle") {
+  if (mode == "--gate-cycle")
+    scene = Scene::Dam;
+  if (mode == "--gate-cycle" || mode == "--benchmark" ||
+      mode == "--breakdown" || mode == "--oil" || mode == "--settle") {
     run(nullptr, mode, dense, scene, gate);
     return 0;
   }

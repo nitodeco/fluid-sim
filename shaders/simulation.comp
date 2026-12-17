@@ -75,12 +75,8 @@ void constrainValley(int id, vec3 previous, inout vec3 pos,
     velocity -= min(0, dot(velocity, n)) * n;
     velocity *= 0.985;
   }
-  if (scene == riverScene || pos.x > damX + 2) {
-    float drive = scene == riverScene && pos.x < 5 ? 23 : 8;
-    velocity.x = max(velocity.x, drive);
-    if (pos.x > 114)
-      velocity.x = max(velocity.x, 23);
-  }
+  if ((scene == riverScene && pos.x < 5) || pos.x > 114)
+    velocity.x = max(velocity.x, 23);
 }
 void transfer(int id, bool scatter) {
   vec3 pos = particles[id].position.xyz;
@@ -194,8 +190,8 @@ bool wall(ivec3 pos, int axis) {
     return true;
   if (pos[axis] <= 1 || pos[axis] >= grid[axis] - 1)
     return true;
-  return scene != 0 && (cells[indexOf(pos)].weights.x != 0 ||
-                        cells[indexOf(pos - axes[axis])].weights.x != 0);
+  return scene != 0 && (cells[indexOf(pos)].weights.x < 0 ||
+                        cells[indexOf(pos - axes[axis])].weights.x < 0);
 }
 float fillAt(ivec3 pos) {
   return min(1.0,
@@ -251,10 +247,9 @@ void main() {
                    max(vec3(cells[id].weights.xyz), vec3(1));
     if (samplesPerCell == 8)
       cells[id].initial.xyz = initial;
-    // Once momentum transfer is complete, mark the solid cells under the bed.
-    if (scene != 0)
-      cells[id].weights.x =
-          int(!liquid(id) && pos.y + 0.5 < bed(vec2(pos.xz) + 0.5));
+    // Keep positive face weights for the light solver's velocity gather.
+    if (scene != 0 && !liquid(id) && pos.y + 0.5 < bed(vec2(pos.xz) + 0.5))
+      cells[id].weights.x = -1;
     vec3 gradient;
     for (int axis = 0; axis < 3; axis++)
       gradient[axis] =
