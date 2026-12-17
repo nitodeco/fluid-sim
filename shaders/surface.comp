@@ -187,6 +187,52 @@ void main() {
   vec3 eye = cameraEye(back);
   float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
+#ifdef FILL_TANK
+  if (pass == 10) {
+    // Bubble parcels. Submerged parcels add optical depth from their
+    // extinction cross-section, twice the geometric area for bubbles much
+    // larger than the wavelength. Surfaced parcels cover the area their
+    // bubbles occupy as a raft.
+    if (id >= bubbleSlots || bubbles[id].point.w == 0.)
+      return;
+    vec4 point = bubbles[id].point, shape = bubbles[id].shape;
+    vec3 offset = point.xyz - eye;
+    float depth = -dot(offset, back);
+    if (depth < 1.)
+      return;
+    vec2 projected =
+        center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
+    float pixelMeters = depth * cellMeters / focal;
+    // A parcel's bubbles occupy about half a cell around its centre.
+    float spread = point.w < 0.
+                       ? min(sqrt(shape.y) * .5 * shape.x / pixelMeters, 10.)
+                       : clamp(.45 * focal / depth, 1.2, 5.);
+    int extent = int(ceil(point.w < 0. ? spread : 2.4 * spread));
+    float opticalDepth =
+        shape.y * 1.570796 * shape.x * shape.x /
+        (pixelMeters * pixelMeters * 6.283185 * spread * spread);
+    uint underwater = uint(hazeOffset() + screen.x * screen.y);
+    for (int y = -extent; y <= extent; y++)
+      for (int x = -extent; x <= extent; x++) {
+        ivec2 pixel = ivec2(projected) + ivec2(x, y);
+        if (any(lessThan(pixel, ivec2(0))) ||
+            any(greaterThanEqual(pixel, screen)) ||
+            depth > terrainSample(pixel / terrainStride).w)
+          continue;
+        vec2 delta = vec2(pixel) + .5 - projected;
+        float squared = dot(delta, delta);
+        if (point.w < 0.) {
+          if (squared <= spread * spread)
+            atomicMin(pixels[indexOf(pixel)].spray,
+                      (floatBitsToUint(depth - .2) & 0xffffff00u) | 60u);
+        } else
+          atomicAdd(columns[underwater + indexOf(pixel)],
+                    uint(1000. * opticalDepth *
+                         exp(-.5 * squared / (spread * spread))));
+      }
+    return;
+  }
+#endif
   if (pass == 9) {
     vec4 m = mist[id * 2];
     if (m.w > 0.) {
@@ -335,6 +381,9 @@ void main() {
 
     if (scene >= falls)
       columns[hazeOffset() + id] = 0;
+#ifdef FILL_TANK
+    columns[hazeOffset() + screen.x * screen.y + id] = 0;
+#endif
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
@@ -401,6 +450,13 @@ void main() {
           color = mix(color, object.rgb, attenuation * .87);
         }
       }
+#ifdef FILL_TANK
+      float bubbleDepth =
+          float(columns[hazeOffset() + screen.x * screen.y + id]) / 1000.;
+      // Bubbles scatter the light already in the water, tinted by it.
+      color = mix(color, mix(color, vec3(.74, .87, .95), .75),
+                  1. - exp(-bubbleDepth));
+#endif
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
         vec3 p = world * cellMeters;

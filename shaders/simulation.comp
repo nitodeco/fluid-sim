@@ -110,6 +110,9 @@ vec3 samplePoint(uint id) {
   return vec3(h >> 8) / 16777216.0;
 }
 #include "mechanics.glsl"
+#ifdef FILL_TANK
+#include "bubbles.glsl"
+#endif
 void seedValley(int id, bool inlet) {
   vec3 r = samplePoint(identities[id] + 1u);
   bool reservoir = scene == damScene;
@@ -246,6 +249,9 @@ void transfer(int id, bool scatter) {
     particle.position.w = surfaceRadius();
   else if (samplesPerCell > 8 && !outer && occupancy > samplesPerCell * 4 / 5)
     particle.position.w = 0;
+#ifdef FILL_TANK
+  entrainAir(id, pos, incoming, velocity, occupancy, spray);
+#endif
   vec3 previous = pos;
   if (scene >= falls) {
     if (scene == blast) {
@@ -483,6 +489,12 @@ void main() {
     advanceMist(id);
     return;
   }
+#ifdef FILL_TANK
+  if (pass == 19) {
+    advanceBubble(id);
+    return;
+  }
+#endif
   if (pass == 18) {
     // Publish the peak particle speed of the finished frame for the host's
     // CFL step choice.
@@ -497,6 +509,12 @@ void main() {
       mist[2 * id] = vec4(0);
       mist[2 * id + 1] = vec4(0);
     }
+#ifdef FILL_TANK
+    if (id < bubbleSlots)
+      bubbles[id] = Bubble(vec4(0), vec4(0));
+    if (id == 0)
+      bubbleLedger = BubbleLedger(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+#endif
     if (id == 0) {
       outflow = 0;
       crossings = 0;

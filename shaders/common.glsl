@@ -78,6 +78,21 @@ void writeAffine(int id, mat3 m) {
                      packTriple(m[2] * inverse), packHalf2x16(vec2(scale, 0)));
 }
 #endif
+// Entrained-air parcels: position and age (negative while floating at the
+// surface), then diameter in metres and the bubbles each parcel stands for.
+struct Bubble {
+  vec4 point;
+  vec4 shape;
+};
+struct BubbleLedger {
+  uint head, liveParcels, emittedParcels, droppedParcels;
+  uint surfacedParcels, burstParcels, reserved0, reserved1;
+};
+const int bubbleSlots = 131072;
+layout(std430, binding = 18) buffer Bubbles {
+  BubbleLedger bubbleLedger;
+  Bubble bubbles[];
+};
 void copyParticle(int from, int to) {
   sortedParticles[to] = packedParticles[from];
 #ifdef FILL_TANK

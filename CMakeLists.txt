@@ -68,7 +68,7 @@ foreach(shader pontar meander creek refuel bay simulation surface pressure simul
   add_custom_command(OUTPUT "${output}"
     COMMAND Vulkan::glslc --target-env=vulkan1.2 -O ${defines} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${output}"
     COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${output}"
-    DEPENDS shaders/creek_view.glsl shaders/geometry.glsl shaders/mechanics.glsl shaders/apparatus.glsl shaders/${source}.comp shaders/common.glsl shaders/settings.glsl shaders/coast.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
+    DEPENDS shaders/bubbles.glsl shaders/creek_view.glsl shaders/geometry.glsl shaders/mechanics.glsl shaders/apparatus.glsl shaders/${source}.comp shaders/common.glsl shaders/settings.glsl shaders/coast.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
   target_sources(fluid PRIVATE "${output}")
 endforeach()
 enable_testing()

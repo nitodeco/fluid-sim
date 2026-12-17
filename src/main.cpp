@@ -55,6 +55,11 @@ constexpr bool fallingBody(Scene scene) {
 constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
                                  "pipes",     "cage",    "fill"};
 constexpr int mistSlots = 32768;
+constexpr int bubbleSlots = 131072;
+constexpr double bubbleParcelAirM3 = 5e-7;
+struct BubbleLedger {
+  uint32_t head, live, emitted, dropped, surfaced, burst, reserved[2];
+};
 struct Mechanics {
   uint32_t outlet, gateCrossings, closedLeaks, emissions;
   float angle, omega, height, speed;
@@ -731,7 +736,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                  (settings.grid[0] + settings.grid[1]) *
                          (settings.grid[2] + settings.grid[1]) *
                          sizeof(uint32_t) +
-                     (lab ? pixelCount * sizeof(uint32_t) : 0)),
+                     (lab ? pixelCount * sizeof(uint32_t) : 0) +
+                     (fill ? pixelCount * sizeof(uint32_t) : 0)),
         allocate(*device, gpu,
                  settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
         allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
@@ -747,7 +753,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         allocate(*device, gpu, count * sizeof(uint32_t)),
         allocate(*device, gpu, cellCount * 4 * sizeof(int32_t)),
         allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16),
-        allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16)};
+        allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16),
+        allocate(*device, gpu,
+                 sizeof(BubbleLedger) + (fill ? bubbleSlots * 32 : 0))};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
@@ -1441,6 +1449,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         dispatch(6, settings.grid[3]);
         if (lab)
           dispatch(17, mistSlots);
+        if (fill)
+          dispatch(19, bubbleSlots);
         if (!fill)
           steps++;
       }
@@ -1482,6 +1492,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           dispatch(pass, items);
           if (lab && pass == 1)
             dispatch(9, mistSlots);
+          if (fill && pass == 1)
+            dispatch(10, bubbleSlots);
           if (breakdown && (pass == 1 || pass == 5)) {
             measure(pass == 1 ? 1 : 2);
             cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
@@ -1744,6 +1756,20 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                   << " pipe entries " << stats.gateCrossings
                   << " spray tracers " << stats.impacts << " mist tracers "
                   << stats.lateLeft << "\n";
+        const auto ledger = *static_cast<const BubbleLedger *>(
+            device->mapMemory(*buffers[18].memory, 0, sizeof(BubbleLedger)));
+        device->unmapMemory(*buffers[18].memory);
+        const double airM3 = ledger.emitted * bubbleParcelAirM3;
+        std::cout << "Entrained air " << airM3 * 1000 << " L ("
+                  << airM3 / std::max(1e-9, double(stats.emissions) *
+                                                std::pow(settings.spacing, 3) /
+                                                samples)
+                  << " of inflow) in " << ledger.emitted << " parcels, "
+                  << ledger.live << " live, " << ledger.surfaced
+                  << " surfaced, " << ledger.burst << " burst, "
+                  << ledger.dropped << " dropped for lack of slots\n";
+        if (ledger.emitted != ledger.live + ledger.burst + ledger.dropped)
+          invalidFlow = true;
         std::cout << "Physics substeps " << fillSubsteps << " over "
                   << steps / 120. << " s, mean dt "
                   << 1000. * steps / 120. / std::max(1, fillSubsteps)
