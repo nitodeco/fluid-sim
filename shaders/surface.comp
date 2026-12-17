@@ -109,8 +109,10 @@ void main() {
       vec3 dy = -up * z / focal + direction * slope(pos, ivec2(0, 1), z);
       vec3 normal = normalize(cross(dy, dx));
       vec3 reflection = reflect(ray, normal);
-      vec3 transmission = refract(ray, normal, 1 / 1.333);
-      float fresnel = 0.02 + 0.98 * pow(1 - clamp(dot(-ray, normal), 0, 1), 5);
+      vec3 transmission = refract(ray, normal, 1 / refractiveIndex);
+      float r = (refractiveIndex - 1) / (refractiveIndex + 1);
+      float fresnel =
+          r * r + (1 - r * r) * pow(1 - clamp(dot(-ray, normal), 0, 1), 5);
       vec3 attenuation =
           exp(-vec3(0.17, 0.047, 0.021) *
               max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * absorption);

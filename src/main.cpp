@@ -15,12 +15,18 @@ constexpr int width = 960, height = 600;
 constexpr int nx = 48, ny = 32, nz = 24;
 constexpr int count = 32 * 52 * 44;
 constexpr int cellCount = nx * ny * nz;
+struct Material {
+  float densityKgM3, dynamicViscosityPaS, tensionNm, refractiveIndex;
+};
+constexpr Material water{998.2f, 0.001002f, 0.0728f, 1.333f};
+constexpr Material silicone{977.f, 97.7f, 0.0215f, 1.403f};
 struct Settings {
   int grid[4] = {nx, ny, nz, count};
   int screen[2] = {width, height};
   int pass = 0;
-  float angle = 0.46f, viscosity = 0.0001f, absorption = 1, dt = 1.f / 120,
+  float angle = 0.46f, cellMeters = 0.1f, absorption = 1, dt = 1.f / 120,
         elevation = 0.39f;
+  Material material = water;
 };
 struct Particle {
   float position[4], velocity[4];
@@ -81,7 +87,7 @@ void reset(Device device, DeviceMemory memory) {
   device.unmapMemory(memory);
 }
 void check(Device device, DeviceMemory memory, DeviceMemory image,
-           DeviceMemory surface) {
+           DeviceMemory surface, bool isOil) {
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
   double meanX = 0, meanY = 0;
@@ -105,7 +111,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(surface);
   auto colors =
       static_cast<unsigned char *>(device.mapMemory(image, 0, VK_WHOLE_SIZE));
-  std::ofstream output("dam-break.ppm", std::ios::binary);
+  std::ofstream output(isOil ? "oil.ppm" : "dam-break.ppm", std::ios::binary);
   output << "P6\n" << width << " " << height << "\n255\n";
   for (int i = 0; i < width * height; i++)
     for (int channel = 2; channel >= 0; channel--)
@@ -116,8 +122,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
     throw std::runtime_error("Dam break check failed");
 }
-void run(GLFWwindow *window, bool smoke = false, bool profile = false,
-         bool breakdown = false) {
+void run(GLFWwindow *window, std::string_view mode) {
+  const bool smoke = mode == "--smoke", profile = mode == "--profile",
+             breakdown = mode == "--breakdown";
   std::vector<const char *> extensions = {
       VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
   if (window) {
@@ -160,6 +167,10 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false,
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
             << " particles" << std::endl;
   Settings settings;
+  if (mode == "--oil") {
+    settings.material = silicone;
+    settings.absorption = 3;
+  }
   UniqueSwapchainKHR swapchain;
   std::vector<Image> images;
   if (window) {
@@ -264,11 +275,11 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false,
                                         glfwGetKey(window, GLFW_KEY_DOWN)),
           0.1f, 1.45f);
       if (glfwGetKey(window, GLFW_KEY_1)) {
-        settings.viscosity = 0.0001f;
+        settings.material = water;
         settings.absorption = 1;
       }
       if (glfwGetKey(window, GLFW_KEY_2)) {
-        settings.viscosity = 0.14f;
+        settings.material = silicone;
         settings.absorption = 3;
       }
     }
@@ -319,6 +330,7 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false,
       dispatch(0, cellCount);
       dispatch(1, count);
       dispatch(2, cellCount);
+      dispatch(4, cellCount);
       dispatch(3, cellCount);
       cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
       for (int i = 0; i < 8; i++) {
@@ -404,16 +416,14 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false,
               << steps * settings.dt / elapsed << "x real time\n";
   }
   if (!window) {
-    check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory);
+    check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
+          mode == "--oil");
   }
 }
 int main(int argc, char **argv) try {
-  if (argc == 2 && std::string_view(argv[1]) == "--breakdown") {
-    run(nullptr, false, false, true);
-    return 0;
-  }
-  if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
-    run(nullptr);
+  std::string_view mode = argc > 1 ? argv[1] : "";
+  if (mode == "--benchmark" || mode == "--breakdown" || mode == "--oil") {
+    run(nullptr, mode);
     return 0;
   }
   if (!glfwInit())
@@ -423,12 +433,11 @@ int main(int argc, char **argv) try {
   glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_FALSE);
   auto window = glfwCreateWindow(
       width, height,
-      "Fluid | Space pause | R reset | Arrows orbit | 1 water | 2 viscous",
+      "Fluid | Space pause | R reset | Arrows orbit | 1 water | 2 silicone oil",
       nullptr, nullptr);
   if (!window)
     throw std::runtime_error("Window creation failed");
-  run(window, argc == 2 && std::string_view(argv[1]) == "--smoke",
-      argc == 2 && std::string_view(argv[1]) == "--profile");
+  run(window, mode);
   glfwDestroyWindow(window);
   glfwTerminate();
 } catch (const std::exception &error) {

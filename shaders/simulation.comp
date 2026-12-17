@@ -65,6 +65,11 @@ void transfer(int id, bool scatter) {
 bool wall(ivec3 pos, int axis) {
   return pos[axis] <= 1 || pos[axis] >= grid[axis] - 1;
 }
+float fillAt(ivec3 pos) {
+  return min(1.0,
+             0.125 *
+                 cells[indexOf(clamp(pos, ivec3(1), grid.xyz - 2))].weights.w);
+}
 void main() {
   int id = int(gl_GlobalInvocationID.x);
   if (pass == 1 || pass == 6) {
@@ -83,7 +88,30 @@ void main() {
     vec3 initial = vec3(cells[id].momentum.xyz) /
                    max(vec3(cells[id].weights.xyz), vec3(1));
     cells[id].initial.xyz = initial;
-    vec3 velocity = initial + vec3(0, -98.1 * dt, 0);
+    vec3 gradient;
+    for (int axis = 0; axis < 3; axis++)
+      gradient[axis] =
+          0.5 * (fillAt(pos + axes[axis]) - fillAt(pos - axes[axis]));
+    // Reuse the scatter accumulator for the surface normal and fill fraction.
+    cells[id].momentum = floatBitsToInt(
+        vec4(gradient / max(0.1, length(gradient)), fillAt(pos)));
+  } else if (pass == 4) {
+    vec3 initial = cells[id].initial.xyz;
+    vec3 laplacian = vec3(0), gradient;
+    float curvature = 0;
+    for (int axis = 0; axis < 3; axis++) {
+      int lower = indexOf(pos - axes[axis]), upper = indexOf(pos + axes[axis]);
+      vec4 left = intBitsToFloat(cells[lower].momentum);
+      vec4 right = intBitsToFloat(cells[upper].momentum);
+      curvature -= 0.5 * (right[axis] - left[axis]);
+      gradient[axis] = intBitsToFloat(cells[id].momentum.w) - left.w;
+      laplacian +=
+          cells[lower].initial.xyz + cells[upper].initial.xyz - 2 * initial;
+    }
+    float diffusion = dt / (density * cellMeters * cellMeters);
+    vec3 velocity = initial + vec3(0, -9.81 * dt / cellMeters, 0) +
+                    diffusion * (dynamicViscosity * laplacian +
+                                 tension * curvature * gradient / cellMeters);
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
         velocity[axis] = 0;
@@ -100,15 +128,10 @@ void main() {
     pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
     vec3 velocity = cells[id].velocity.xyz;
-    vec3 diffusion = vec3(0);
     for (int axis = 0; axis < 3; axis++) {
       int lower = indexOf(pos - axes[axis]);
-      int upper = indexOf(pos + axes[axis]);
-      diffusion += cells[lower].initial.xyz + cells[upper].initial.xyz -
-                   2 * cells[id].initial.xyz;
       velocity[axis] -= pressure[id].x - pressure[lower].x;
     }
-    velocity += viscosity * diffusion;
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
         velocity[axis] = 0;

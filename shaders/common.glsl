@@ -9,8 +9,9 @@ layout(push_constant) uniform Settings {
   ivec2 screen;
   int pass;
   float angle;
-  float viscosity;
+  float cellMeters;
   float absorption;
   float dt;
   float elevation;
+  float density, dynamicViscosity, tension, refractiveIndex;
 };
