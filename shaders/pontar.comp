@@ -54,6 +54,11 @@ void main() {
     bool outside =
         any(lessThan(pos, ivec2(0))) || any(greaterThanEqual(pos, grid.xz));
     vec4 b;
+    if (outside && dir.x > 0. && supply.x > 0.) {
+      float speed = supply.x / (cellMeters * max(a.y, .01));
+      delta.y -= speed * supply.x * dt / (cellMeters * cellMeters);
+      continue;
+    }
     if (!outside)
       b = cells[pos.y * grid.x + pos.x];
     else if (supply.y > 0.)

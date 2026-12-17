@@ -57,13 +57,13 @@ vec3 sand(vec2 uv) {
   ivec2 p = ivec2(fract(uv) * 1254.);
   return unpackUnorm4x8(material[p.x + 1254 * p.y]).rgb;
 }
-// Krka terrain renderer: heightfield ray marching over the surveyed bed and
-// simulated water surface, Sentinel-2 albedo, sun shadows, horizon occlusion,
+// Pontar terrain renderer: heightfield ray marching over the river bed and
+// simulated water surface, surface materials, sun shadows, horizon occlusion,
 // shallow-water optics and height-dependent aerial perspective.
-const int KRKA_MODE = -1;
-const float CAMERA_RANGE_M = 80000.;
+const int PONTAR_MODE = -1;
+const float CAMERA_RANGE_M = 8000.;
 const float FOCAL_LENGTH = 1.7;
-const float CEILING_M = 3200.;
+const float CEILING_M = 220.;
 const float FLOOR_M = -400.;
 const float MIN_EYE_CLEARANCE_M = 25.;
 const int PRIMARY_STEPS = 480;
@@ -78,13 +78,10 @@ const float VISIBLE_DEPTH_M = .015;
 const float GRAVITY_M_S2 = 9.81;
 const float SUN_ANGULAR_RADIUS = .0047;
 const float SUN_DISK_RADIANCE = 900.;
-// Sentinel-2 overpass sun over central Dalmatia: azimuth 145 degrees,
-// elevation 52 degrees, so relit relief agrees with the shading baked into
-// the albedo. x is east, y up, z south.
 const vec3 SUN = vec3(.353, .788, .505);
 const vec3 SUN_IRRADIANCE = vec3(1., .955, .885);
 const vec3 SKY_IRRADIANCE = vec3(.15, .195, .265);
-const float DELIGHT_STRENGTH = .55;
+
 const vec3 RAYLEIGH_PER_M = vec3(5.8e-6, 13.5e-6, 33.1e-6);
 const float RAYLEIGH_SCALE_HEIGHT_M = 8000.;
 const float MIE_PER_M = 1.1e-5;
@@ -95,11 +92,11 @@ const float EXPOSURE = 1.08;
 const vec3 CUT_FACE = vec3(.13, .115, .1);
 const vec3 OUTSIDE_GROUND = vec3(.028, .032, .036);
 // Diffuse attenuation (absorption plus backscatter) and backscatter per metre:
-// clear karst river water over travertine versus open Adriatic water.
-const vec3 RIVER_ATTENUATION = vec3(.45, .085, .135);
-const vec3 RIVER_BACKSCATTER = vec3(.0045, .0075, .0058);
-const vec3 SEA_ATTENUATION = vec3(.39, .062, .03);
-const vec3 SEA_BACKSCATTER = vec3(.0021, .0034, .0042);
+// inland and coastal water.
+const vec3 RIVER_ATTENUATION = vec3(.62, .47, .54);
+const vec3 RIVER_BACKSCATTER = vec3(.039, .043, .041);
+const vec3 SEA_ATTENUATION = vec3(.46, .225, .195);
+const vec3 SEA_BACKSCATTER = vec3(.014, .016, .021);
 const vec3 FOAM_ALBEDO = vec3(.78, .8, .8);
 const float RIPPLE_PERIOD_S = 5.;
 const vec2 WIND_DRIFT_M_S = vec2(.35, -.2);
@@ -128,7 +125,8 @@ Ground sampleGround(vec2 position) {
   vec4 weights = vec4((1. - blend.x) * (1. - blend.y), blend.x * (1. - blend.y),
                       (1. - blend.x) * blend.y, blend.x * blend.y);
   vec4 beds = vec4(northWest.x, northEast.x, southWest.x, southEast.x);
-  vec4 depths = max(vec4(northWest.y, northEast.y, southWest.y, southEast.y), 0.);
+  vec4 depths =
+      max(vec4(northWest.y, northEast.y, southWest.y, southEast.y), 0.);
   vec4 wetWeights =
       weights * smoothstep(WET_DEPTH_MIN_M, WET_DEPTH_FULL_M, depths);
   float wetFraction = dot(wetWeights, vec4(1));
@@ -157,8 +155,8 @@ float surfaceHeight(vec2 position) { return sampleGround(position).surface; }
 
 vec2 domainInterval(vec3 origin, vec3 direction) {
   vec3 lower = vec3(0, FLOOR_M, 0);
-  vec3 upper = vec3(float(grid.x) * cellMeters, CEILING_M,
-                    float(grid.z) * cellMeters);
+  vec3 upper =
+      vec3(float(grid.x) * cellMeters, CEILING_M, float(grid.z) * cellMeters);
   vec3 inverse = 1. / direction;
   vec3 first = (lower - origin) * inverse;
   vec3 second = (upper - origin) * inverse;
@@ -171,7 +169,7 @@ vec2 domainInterval(vec3 origin, vec3 direction) {
 float stepLength(float gap, vec3 direction) {
   float approachRate =
       max(.25, -direction.y + SLOPE_BOUND * length(direction.xz));
-  return gap / approachRate;
+  return min(gap / approachRate, max(1., (gap - 78.) * .85));
 }
 
 // Returns the distance to the first crossing of the bed or water surface, or
@@ -221,8 +219,8 @@ float sunShadow(vec3 point, vec3 normal) {
   for (int step = 0; step < SHADOW_STEPS && distance < interval.y; ++step) {
     vec3 probe = origin + SUN * distance;
     float gap = probe.y - surfaceHeight(probe.xz);
-    visibility = min(visibility,
-                     gap / (2. * SUN_ANGULAR_RADIUS * distance + 3.));
+    visibility =
+        min(visibility, gap / (2. * SUN_ANGULAR_RADIUS * distance + 3.));
     if (visibility < 0.)
       break;
     distance += clamp(stepLength(gap, SUN), 2. + .02 * distance, 900.);
@@ -300,7 +298,7 @@ vec3 filteredAlbedo(vec2 position, vec2 along, float lengthAlong,
   if (lengthAlong < cellMeters)
     return sampleAlbedo(position);
   const vec2 rotatedGrid[4] = vec2[](vec2(-.375, -.125), vec2(.125, -.375),
-                                    vec2(.375, .125), vec2(-.125, .375));
+                                     vec2(.375, .125), vec2(-.125, .375));
   vec2 across = vec2(-along.y, along.x);
   vec3 total = vec3(0);
   for (int tap = 0; tap < 4; ++tap)
@@ -330,13 +328,6 @@ vec3 relativeIrradiance(vec3 normal, float shadow, float sky) {
          flatIrradiance();
 }
 
-// Sentinel-2 reflectance already carries the overpass sun's relief shading;
-// remove part of it before relighting with the same sun.
-vec3 delitAlbedo(vec3 albedo, vec3 normal) {
-  vec3 baked = max(relativeIrradiance(normal, 1., .62 + .38 * normal.y), .3);
-  return albedo / mix(vec3(1), baked, DELIGHT_STRENGTH);
-}
-
 float henyeyGreenstein(float cosine, float anisotropy) {
   float squared = anisotropy * anisotropy;
   return (1. - squared) /
@@ -345,8 +336,7 @@ float henyeyGreenstein(float cosine, float anisotropy) {
 
 vec3 inscatterColor(vec3 direction, vec3 rayleighDepth, float mieDepth) {
   float cosine = dot(direction, SUN);
-  vec3 rayleighColor =
-      vec3(.6, .6, .62) * (.78 + .22 * cosine * cosine);
+  vec3 rayleighColor = vec3(.6, .6, .62) * (.78 + .22 * cosine * cosine);
   vec3 mieColor = vec3(.52, .52, .5) *
                   (.45 + 9. * henyeyGreenstein(cosine, MIE_ANISOTROPY));
   return (rayleighDepth * rayleighColor + mieDepth * mieColor) /
@@ -364,10 +354,9 @@ vec2 opticalDepthScale(float height, float slope, float distance) {
 
 vec3 applyAtmosphere(vec3 radiance, vec3 origin, vec3 direction,
                      float distance) {
-  // The albedo is surface reflectance, so only the path below the camera is
-  // hazed; the satellite's own atmosphere is not added twice.
-  vec2 depthScale = AERIAL_PERSPECTIVE *
-                    opticalDepthScale(origin.y, direction.y, distance);
+
+  vec2 depthScale =
+      AERIAL_PERSPECTIVE * opticalDepthScale(origin.y, direction.y, distance);
   vec3 rayleighDepth = RAYLEIGH_PER_M * depthScale.x;
   float mieDepth = MIE_PER_M * depthScale.y;
   vec3 transmittance = exp(-(rayleighDepth + mieDepth));
@@ -377,24 +366,24 @@ vec3 applyAtmosphere(vec3 radiance, vec3 origin, vec3 direction,
 }
 
 vec3 skyRadiance(vec3 origin, vec3 direction, bool withSun) {
-  vec3 upward = normalize(vec3(direction.x, max(direction.y, .012),
-                               direction.z));
+  vec3 upward =
+      normalize(vec3(direction.x, max(direction.y, .012), direction.z));
   vec2 scaleHeights = vec2(RAYLEIGH_SCALE_HEIGHT_M, MIE_SCALE_HEIGHT_M);
   vec2 depthScale =
       scaleHeights * exp(-max(origin.y, 0.) / scaleHeights) / upward.y;
   vec3 rayleighDepth = RAYLEIGH_PER_M * depthScale.x;
   float mieDepth = MIE_PER_M * depthScale.y;
   vec3 transmittance = exp(-(rayleighDepth + mieDepth));
-  vec3 sky = inscatterColor(upward, rayleighDepth, mieDepth) *
-             (1. - transmittance);
+  vec3 sky =
+      inscatterColor(upward, rayleighDepth, mieDepth) * (1. - transmittance);
   if (withSun && dot(direction, SUN) > cos(SUN_ANGULAR_RADIUS))
     sky += SUN_DISK_RADIANCE * SUN_IRRADIANCE * transmittance;
   if (direction.y < 0.) {
     // Beyond the surveyed domain: an unlit ground plane fading into the
     // horizon haze, with no invented terrain.
     float distance = min(4e5, (origin.y + 1.) / max(-direction.y, 1e-4));
-    sky = mix(applyAtmosphere(OUTSIDE_GROUND, origin, direction, distance),
-              sky, smoothstep(-.03, 0., direction.y));
+    sky = mix(applyAtmosphere(OUTSIDE_GROUND, origin, direction, distance), sky,
+              smoothstep(-.03, 0., direction.y));
   }
   return sky;
 }
@@ -414,8 +403,8 @@ vec3 rippleNoise(vec2 position) {
   float twist = a - b - c + d;
   return vec3(a + (b - a) * smoothed.x + (c - a) * smoothed.y +
                   twist * smoothed.x * smoothed.y,
-              derivative * vec2(b - a + twist * smoothed.y,
-                                c - a + twist * smoothed.x));
+              derivative *
+                  vec2(b - a + twist * smoothed.y, c - a + twist * smoothed.x));
 }
 
 // Small-scale surface slopes carried by the simulated velocity (two-phase
@@ -429,8 +418,8 @@ vec3 rippleSlopeAndVariance(vec2 position, vec2 velocity, float footprint) {
     float cycle =
         fract(simulationSeconds / RIPPLE_PERIOD_S + .5 * float(phase));
     float weight = 1. - abs(2. * cycle - 1.);
-    vec2 advected = position - (velocity + WIND_DRIFT_M_S) * cycle *
-                                   RIPPLE_PERIOD_S;
+    vec2 advected =
+        position - (velocity + WIND_DRIFT_M_S) * cycle * RIPPLE_PERIOD_S;
     float wavelength = 14.;
     for (int octave = 0; octave < 4; ++octave) {
       float resolved = 1. - smoothstep(.3 * wavelength, wavelength, footprint);
@@ -439,8 +428,8 @@ vec3 rippleSlopeAndVariance(vec2 position, vec2 velocity, float footprint) {
               .yz;
       float octaveAmplitude = amplitude * (1. - .18 * float(octave));
       slope += weight * resolved * octaveAmplitude * gradient * .6;
-      unresolved += weight * (1. - resolved) * octaveAmplitude *
-                    octaveAmplitude * .25;
+      unresolved +=
+          weight * (1. - resolved) * octaveAmplitude * octaveAmplitude * .25;
       wavelength *= .36;
     }
   }
@@ -453,9 +442,8 @@ float ggxSpecular(vec3 normal, vec3 view, vec3 light, float roughness) {
   float cosine = max(dot(normal, halfway), 0.);
   float denominator = cosine * cosine * (alpha - 1.) + 1.;
   float distribution = alpha / (3.14159265 * denominator * denominator);
-  float visibilityTerm = .25 / max(dot(normal, view) * dot(normal, light) +
-                                       roughness * .5,
-                                   1e-3);
+  float visibilityTerm =
+      .25 / max(dot(normal, view) * dot(normal, light) + roughness * .5, 1e-3);
   return distribution * visibilityTerm * max(dot(normal, light), 0.);
 }
 
@@ -467,19 +455,22 @@ vec3 shadeReflectedTerrain(vec3 origin, vec3 direction, float pixelAngle) {
   vec3 point = origin + direction * distance;
   vec3 normal = surfaceNormal(point.xz, cellMeters, false);
   Ground ground = sampleGround(point.xz);
-  vec3 albedo = delitAlbedo(sampleAlbedo(point.xz), normal);
+  vec3 albedo = sampleAlbedo(point.xz);
   vec3 radiance = albedo * relativeIrradiance(normal, 1., .62 + .38 * normal.y);
   if (ground.depth > VISIBLE_DEPTH_M)
-    radiance = mix(radiance, skyRadiance(point, reflect(direction, vec3(0, 1, 0)),
-                                         false) * .06 + vec3(.004, .012, .013),
-                   smoothstep(VISIBLE_DEPTH_M, .2, ground.depth));
+    radiance =
+        mix(radiance,
+            skyRadiance(point, reflect(direction, vec3(0, 1, 0)), false) * .06 +
+                vec3(.004, .012, .013),
+            smoothstep(VISIBLE_DEPTH_M, .2, ground.depth));
   return applyAtmosphere(radiance, origin, direction, distance);
 }
 
 vec3 speedColor(float speed) {
   float scaled = clamp(speed / 3., 0., 1.);
-  return mix(mix(vec3(.02, .12, .28), vec3(.08, .82, .78), min(1., scaled * 2.)),
-             vec3(1., .72, .15), max(0., 2. * scaled - 1.));
+  return mix(
+      mix(vec3(.02, .12, .28), vec3(.08, .82, .78), min(1., scaled * 2.)),
+      vec3(1., .72, .15), max(0., 2. * scaled - 1.));
 }
 
 vec3 toneMap(vec3 radiance) {
@@ -495,8 +486,7 @@ vec3 shadeWater(vec3 point, vec3 view, Ground ground, float distance,
                 float pixelAngle, float shadow, float sky, vec3 land,
                 vec3 waterNormal) {
   float footprint = pixelAngle * distance;
-  vec3 ripple =
-      rippleSlopeAndVariance(point.xz, ground.velocity, footprint);
+  vec3 ripple = rippleSlopeAndVariance(point.xz, ground.velocity, footprint);
   vec3 normal = normalize(waterNormal + vec3(ripple.x, 0, ripple.y));
   float roughness = clamp(sqrt(sqrt(.0006 + ripple.z)), .045, .6);
   vec3 toEye = -view;
@@ -504,14 +494,14 @@ vec3 shadeWater(vec3 point, vec3 view, Ground ground, float distance,
   float fresnel = .0204 + .9796 * pow(1. - cosine, 5.);
   vec3 reflected = reflect(view, normal);
   reflected.y = abs(reflected.y);
-  vec3 reflection =
-      calm == 2 ? skyRadiance(point, reflected, false)
-                : shadeReflectedTerrain(point + vec3(0, .3, 0), reflected,
-                                        pixelAngle * 2.);
+  vec3 reflection = calm == 2
+                        ? skyRadiance(point, reflected, false)
+                        : shadeReflectedTerrain(point + vec3(0, .3, 0),
+                                                reflected, pixelAngle * 2.);
   vec3 specular = SUN_IRRADIANCE * ggxSpecular(normal, toEye, SUN, roughness) *
                   shadow * fresnel / flatIrradiance();
 
-  float marine = 1. - smoothstep(.4, 3., ground.bed + ground.depth);
+  float marine = 1. - smoothstep(600., 1950., point.x);
   vec3 attenuation = mix(RIVER_ATTENUATION, SEA_ATTENUATION, marine);
   vec3 backscatter = mix(RIVER_BACKSCATTER, SEA_BACKSCATTER, marine);
   vec3 transmitted = refract(view, normal, 1. / WATER_IOR);
@@ -540,11 +530,11 @@ vec3 shadeWater(vec3 point, vec3 view, Ground ground, float distance,
   float aeration = smoothstep(.12, .5, steepness) * smoothstep(.9, 2.2, froude);
   if (aeration > 0.) {
     vec2 drifted = point.xz - ground.velocity * fract(simulationSeconds * .5);
-    float breakup = rippleNoise(drifted / 3.).x * .6 +
-                    rippleNoise(drifted / 1.1).x * .4;
+    float breakup =
+        rippleNoise(drifted / 3.).x * .6 + rippleNoise(drifted / 1.1).x * .4;
     float foam = aeration * smoothstep(.25, .75, breakup + .35 * aeration);
-    water = mix(water, FOAM_ALBEDO * relativeIrradiance(normal, shadow, sky),
-                foam);
+    water =
+        mix(water, FOAM_ALBEDO * relativeIrradiance(normal, shadow, sky), foam);
   }
   return mix(land, water, smoothstep(VISIBLE_DEPTH_M, .12, depth));
 }
@@ -571,8 +561,7 @@ vec3 shadeHit(vec3 point, vec3 view, float distance, float pixelAngle) {
   float sky = skyVisibility(point, normal);
   float grazing = max(.15, abs(view.y));
   vec2 along = length(view.xz) > 1e-4 ? normalize(view.xz) : vec2(1, 0);
-  vec3 albedo = delitAlbedo(
-      filteredAlbedo(point.xz, along, footprint / grazing, footprint), normal);
+  vec3 albedo = filteredAlbedo(point.xz, along, footprint / grazing, footprint);
   float damp =
       ground.waterline < 1e5 ? 1. - smoothstep(0., .8, ground.waterline) : 0.;
   albedo *= 1. - .28 * damp;
@@ -589,7 +578,7 @@ vec3 shadeHit(vec3 point, vec3 view, float distance, float pixelAngle) {
              .8 * smoothstep(VISIBLE_DEPTH_M, .1, ground.depth));
 }
 
-void shadeKrka(int pixelIndex) {
+void shadePontar(int pixelIndex) {
   vec2 pixel = vec2(pixelIndex % screen.x, pixelIndex / screen.x) + .5;
   vec2 uv = (pixel - .5 * vec2(screen)) / float(screen.x);
   float pixelAngle = 1. / (FOCAL_LENGTH * float(screen.x));
@@ -601,14 +590,13 @@ void shadeKrka(int pixelIndex) {
     eye.y = max(eye.y, surfaceHeight(eye.xz) + MIN_EYE_CLEARANCE_M);
 
   float distance = traceSurface(eye, view, pixelAngle, PRIMARY_STEPS, 1.5);
-  vec3 radiance =
-      distance < 0.
-          ? skyRadiance(eye, view, true)
-          : applyAtmosphere(shadeHit(eye + view * distance, view, distance,
-                                     pixelAngle),
-                            eye, view, distance);
-  vec3 color = toneMap(radiance) +
-               (random(uint(pixelIndex) * 747796405u) - .5) / 255.;
+  vec3 radiance = distance < 0.
+                      ? skyRadiance(eye, view, true)
+                      : applyAtmosphere(shadeHit(eye + view * distance, view,
+                                                 distance, pixelAngle),
+                                        eye, view, distance);
+  vec3 color =
+      toneMap(radiance) + (random(uint(pixelIndex) * 747796405u) - .5) / 255.;
   pixels[pixelIndex] = packUnorm4x8(vec4(color.bgr, 1));
 }
 void shade(int i) {
@@ -681,9 +669,9 @@ void shade(int i) {
 }
 void main() {
   int i = int(gl_GlobalInvocationID.x);
-  if (texelsPerAxis == KRKA_MODE) {
+  if (texelsPerAxis == PONTAR_MODE) {
     if (pass > 1 && i < screen.x * screen.y)
-      shadeKrka(i);
+      shadePontar(i);
     return;
   }
   if (pass == 0) {

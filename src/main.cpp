@@ -2,7 +2,7 @@
 #include "basin_capture.hpp"
 #include "creek.hpp"
 #include "flood.hpp"
-#include "krka.hpp"
+#include "pontar.hpp"
 #include "refuel_display.hpp"
 #include "survey.hpp"
 #include <cstdio>
@@ -45,7 +45,7 @@ enum class Scene {
   Refuel,
   Creek,
   Meander,
-  Krka
+  Pontar
 };
 constexpr bool fallingBody(Scene scene) {
   return scene == Scene::Drop || scene == Scene::Cage;
@@ -365,9 +365,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate, const cryo::Case &transferCase, int startYears,
           unsigned terrainSeed, basin::Climate climate, double storm,
           const std::string &survey, double inlet,
-          const krka::Options &options) {
-  const bool croatia = scene == Scene::Krka;
-  const bool meander = scene == Scene::Meander || croatia;
+          const pontar::Options &options) {
+  const bool estuary = scene == Scene::Pontar;
+  const bool meander = scene == Scene::Meander || estuary;
   const bool record = mode == "--timelapse" || mode == "--flood-video";
   const bool stream = scene == Scene::Creek || meander;
   const bool bay = scene == Scene::Bay || stream;
@@ -423,20 +423,20 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           : samples == 8   ? 262144
                           : samples >= 800 ? 33554432
                                            : 4194304;
-  std::optional<krka::Terrain> terrain;
+  std::optional<pontar::Terrain> terrain;
   auto view = [&](size_t k) {
-    auto pose = krka::views.at(k);
+    auto pose = terrain->views.at(k);
     settings.targetX = pose.x;
     settings.targetZ = pose.z;
     settings.angle = pose.angle;
     settings.elevation = pose.elevation;
     settings.zoom = pose.zoom;
   };
-  if (croatia) {
-    terrain.emplace(options.file);
-    settings.grid[0] = krka::nx;
-    settings.grid[2] = krka::nz;
-    settings.spacing = krka::dx;
+  if (estuary) {
+    terrain.emplace(terrainSeed, inlet);
+    settings.grid[0] = pontar::nx;
+    settings.grid[2] = pontar::nz;
+    settings.spacing = pontar::dx;
     settings.texelsPerAxis = -1;
     view(options.view);
   } else if (meander) {
@@ -475,10 +475,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   Scene nextScene = scene;
   bool initialize = true;
   Settings cachedView;
-  const int stepRate = meander  ? 30
-                       : stream ? 30 * ((7 * settings.grid[0] + 255) / 256)
-                       : bay    ? bayRate
-                                : 120;
+  const int stepRate = estuary   ? 60
+                       : meander ? 30
+                       : stream  ? 30 * ((7 * settings.grid[0] + 255) / 256)
+                       : bay     ? bayRate
+                                 : 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown",
@@ -576,7 +577,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                   : settings.packed() ? sizeof(PackedParticle)
                                                       : sizeof(Particle));
   const auto limits = gpu.getProperties().limits;
-  if ((meander && !croatia &&
+  if ((meander && !estuary &&
        size_t(parcelCount) * 8 > limits.maxStorageBufferRange) ||
       particleBytes > limits.maxStorageBufferRange ||
       unsigned((bay ? settings.grid[0] : count) + 127) / 128 >
@@ -596,8 +597,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     for (size_t bytes : {sizeof(cryo::Display), sizeof(cryo::Display),
                          size_t(4), size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
-  } else if (croatia) {
-    size_t n = krka::count;
+  } else if (estuary) {
+    size_t n = pontar::count;
     for (size_t bytes :
          {n * 16, n * 16, n * 4, size_t(pixelCount) * 4, n * 8, n * 16})
       buffers.push_back(allocate(*device, gpu, bytes));
@@ -707,8 +708,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
              : loadPipeline(*device, *pipelineLayout,
                             settings.packed() ? "/simulation-packed.spv"
                                               : "/simulation.spv");
-  auto hydraulics = croatia
-                        ? loadPipeline(*device, *pipelineLayout, "/krka.spv")
+  auto hydraulics = estuary
+                        ? loadPipeline(*device, *pipelineLayout, "/pontar.spv")
                         : UniquePipeline{};
   auto pressure = (bay || refuel)
                       ? UniquePipeline{}
@@ -754,7 +755,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto titleStart = start;
   int titleFrames = 0;
   const bool gateCycle = mode == "--gate-cycle";
-  const int frameLimit = croatia && options.steps    ? options.steps
+  const int frameLimit = estuary && options.steps    ? options.steps
                          : record                    ? 600
                          : mode == "--bay-endurance" ? 1800
                          : mode == "--sample"        ? 3
@@ -765,7 +766,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * stepsPerFrame) &&
                       (!replay || steps < 10 * stepRate)
-                : steps < frameLimit * stepsPerFrame) {
+                : steps < (estuary && options.steps
+                               ? options.steps
+                               : frameLimit * stepsPerFrame)) {
     auto frameStart = std::chrono::steady_clock::now();
     if (window) {
       if (paused && !timed)
@@ -786,7 +789,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               (glfwGetKey(window, GLFW_KEY_EQUAL) -
                                glfwGetKey(window, GLFW_KEY_MINUS)),
           bay ? .32f : .7f,
-          croatia   ? 160.f
+          estuary   ? 160.f
           : meander ? 75.f
           : bay     ? 3.f
                     : 1.9f);
@@ -844,7 +847,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         steps = 0;
         settings.targetX = meander ? 9600 : 0;
         settings.targetZ = meander ? 37000 : 0;
-        if (croatia)
+        if (estuary)
           view(options.view);
         else if (meander) {
           river.emplace(terrainSeed, 1150, .031, climate);
@@ -855,7 +858,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
       }
-      if (meander && !croatia) {
+      if (meander && !estuary) {
         bool pressed = glfwGetKey(window, GLFW_KEY_F);
         if (pressed && !eventHeld && survey.empty()) {
           eventMode = !eventMode;
@@ -878,14 +881,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                                 : GLFW_KEY_DOWN)),
             .25f, 1.5f);
         settings.calm =
-            meander && (eventMode || croatia) && glfwGetKey(window, GLFW_KEY_V)
+            meander && (eventMode || estuary) && glfwGetKey(window, GLFW_KEY_V)
                 ? 2
                 : glfwGetKey(window, GLFW_KEY_E);
         settings.zoom = std::clamp(settings.zoom,
-                                   croatia   ? .45f
+                                   estuary   ? .45f
                                    : meander ? .78f
                                              : 1.f,
-                                   croatia   ? 160.f
+                                   estuary   ? 160.f
                                    : meander ? 75.f
                                              : 3.f);
       }
@@ -914,13 +917,15 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           settings.elevation + 1.1f * cameraStep *
                                    (glfwGetKey(window, GLFW_KEY_UP) -
                                     glfwGetKey(window, GLFW_KEY_DOWN)),
-          croatia   ? .18f
+          estuary   ? .18f
           : meander ? .51f
                     : 0.1f,
           1.45f);
       if (bay) {
-        const float distance =
-            (meander ? 14000.f : 55.f) * cameraStep / settings.zoom;
+        const float distance = (estuary   ? 1500.f
+                                : meander ? 14000.f
+                                          : 55.f) *
+                               cameraStep / settings.zoom;
         const float lateral = distance * (glfwGetKey(window, GLFW_KEY_L) -
                                           glfwGetKey(window, GLFW_KEY_J));
         const float forward = distance * (glfwGetKey(window, GLFW_KEY_I) -
@@ -931,18 +936,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.targetX =
             std::clamp(settings.targetX + lateral * cosine - forward * sine,
                        meander ? 0.f : -limit,
-                       croatia   ? krka::nx * krka::dx
+                       estuary   ? pontar::nx * pontar::dx
                        : meander ? 19200.f
                                  : limit);
         settings.targetZ =
             std::clamp(settings.targetZ - lateral * sine - forward * cosine,
                        meander ? 0.f : -settings.offshore * .76f,
-                       croatia   ? krka::nz * krka::dx
+                       estuary   ? pontar::nz * pontar::dx
                        : meander ? 74000.f
                                  : 55.f);
       }
-      if (croatia) {
-        for (size_t k = 0; k < krka::views.size(); k++)
+      if (estuary) {
+        for (size_t k = 0; k < terrain->views.size(); k++)
           if (glfwGetKey(window, GLFW_KEY_1 + int(k)))
             view(k);
       } else if (glfwGetKey(window, GLFW_KEY_1)) {
@@ -992,10 +997,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           title = std::format("Glacial creek | {:.0f} FPS | Inlet {:.0f}% "
                               "Up/Down | Hold E erosion | +/- zoom | R reset",
                               titleFrames / seconds, settings.gateOpen * 100);
-        if (croatia)
-          title = std::format("Krka | {:.1f} s | 1-8 viewpoints | IJKL pan | "
+        if (estuary)
+          title = std::format("Pontar | {:.1f} s | 1-8 viewpoints | IJKL pan | "
                               "arrows orbit | +/- zoom | V speed | Space pause",
-                              steps * krka::dt);
+                              steps * pontar::dt);
         else if (meander)
           title = std::format("Year {:.1f} | W {} | {:.0f} FPS | Sediment "
                               "{:.0f}% [ ] | Hold E bed "
@@ -1019,7 +1024,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     auto cmd = frames[slot];
     auto &ready = acquired[slot];
-    if (refuel || (meander && !croatia))
+    if (refuel || (meander && !estuary))
       parity = slot;
     auto fence = *fences[slot];
     if (device->waitForFences(fence, true, UINT64_MAX) != Result::eSuccess)
@@ -1115,33 +1120,36 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     int stepCount =
         !timed && !smoke ? int(accumulated / settings.dt) : stepsPerFrame;
     if (!timed && !smoke) {
-      if (meander)
+      if (meander && !estuary)
         stepCount = std::min(stepCount, 1);
       if (settings.packed() && !meander)
         stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
     }
-    if (croatia) {
+    if (estuary) {
+      if (options.steps)
+        stepCount = std::min(stepCount, options.steps - steps);
       if (initialize) {
         queue.waitIdle();
         auto memory = *buffers[parity].memory;
         std::memcpy(device->mapMemory(memory, 0, VK_WHOLE_SIZE),
-                    terrain->cells.data(), krka::count * sizeof(krka::Cell));
+                    terrain->cells.data(),
+                    pontar::count * sizeof(pontar::Cell));
         device->unmapMemory(memory);
         memory = *buffers[5].memory;
         std::memset(device->mapMemory(memory, 0, VK_WHOLE_SIZE), 0,
-                    krka::count * 16);
+                    pontar::count * 16);
         device->unmapMemory(memory);
         initialize = false;
       }
       cmd.bindPipeline(PipelineBindPoint::eCompute, *hydraulics);
       settings.force = std::max(0., storm) / 3600000.;
-      settings.mouseX = climate.currentMS;
-      settings.mouseY = 0;
-      settings.dt = krka::dt;
+      settings.mouseX = 0;
+      settings.mouseY = climate.currentMS;
+      settings.dt = pontar::dt;
       for (int k = 0; k < stepCount; k++) {
         settings.offshore =
-            climate.tideM * std::sin((steps + .5) * krka::dt * 6.28318530718 /
+            climate.tideM * std::sin((steps + .5) * pontar::dt * 6.28318530718 /
                                      (12.4206 * 3600));
         dispatch(3, cellCount);
         parity ^= 1;
@@ -1149,7 +1157,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                sets[parity], {});
         ++steps;
       }
-      settings.simulationSeconds = steps * krka::dt;
+      settings.simulationSeconds = steps * pontar::dt;
       settings.dt = 1.f / stepRate;
       cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
       if (window || !options.steps || steps >= options.steps)
@@ -1429,11 +1437,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
               << timings.size() / elapsed << " fps, p95 "
               << timings[timings.size() * 95 / 100] << " ms, "
               << (flood ? flood->balance().seconds
-                        : steps * (croatia   ? krka::dt
+                        : steps * (estuary   ? pontar::dt
                                    : meander ? basin::yearStep
                                              : settings.dt)) /
                      elapsed
-              << (meander && !croatia && !flood ? " model years/s\n"
+              << (meander && !estuary && !flood ? " model years/s\n"
                                                 : "x real time\n");
   }
   if (!window && refuel) {
@@ -1460,9 +1468,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       return static_cast<const float *>(
           device->mapMemory(*buffers[i].memory, 0, VK_WHOLE_SIZE));
     };
-    if (croatia) {
-      terrain->audit(reinterpret_cast<const krka::Cell *>(read(parity)),
-                     read(5), steps * double(krka::dt), std::max(0., storm),
+    if (estuary) {
+      terrain->audit(reinterpret_cast<const pontar::Cell *>(read(parity)),
+                     read(5), steps * double(pontar::dt), std::max(0., storm),
                      options.output);
       device->unmapMemory(*buffers[parity].memory);
       device->unmapMemory(*buffers[5].memory);
@@ -1497,7 +1505,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         device->unmapMemory(*buffers[i].memory);
     }
     auto pixels = reinterpret_cast<const unsigned char *>(read(3));
-    std::ofstream out(croatia   ? "krka.ppm"
+    std::ofstream out(estuary   ? "pontar.ppm"
                       : meander ? "meander.ppm"
                                 : "creek.ppm",
                       std::ios::binary);
@@ -1571,10 +1579,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
 }
 int main(int argc, char **argv) try {
   int samples = 0, startYears = 0;
-  krka::Options options;
+  pontar::Options options;
   unsigned terrainSeed = 17;
   basin::Climate climate;
-  double storm = -1, inlet = 1150;
+  double storm = -1, inlet = -1;
   std::string survey;
   Scene scene = Scene::Tank;
   float gate = 0;
@@ -1585,8 +1593,8 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
-             "  --krka [--view 1..8] [--steps N] [--export-state FILE] "
-             "[--krka-data FILE]\n"
+             "  --pontar [--view 1..8] [--steps N] [--export-state FILE] "
+             "[--inlet m3/s] [--seed N]\n"
              "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
              "--rain mm/year --current m/s --tide amplitude_m [--storm "
              "mm/hour] [--survey FILE --inlet m3/s]\n"
@@ -1609,21 +1617,18 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--krka")
-      scene = Scene::Krka;
-    else if (arg == "--krka-data" || arg == "--export-state" ||
-             arg == "--view" || arg == "--steps") {
+    if (arg == "--pontar")
+      scene = Scene::Pontar;
+    else if (arg == "--export-state" || arg == "--view" || arg == "--steps") {
       if (++i >= argc)
-        throw std::runtime_error("Missing Krka option");
-      if (arg == "--krka-data")
-        options.file = argv[i];
-      else if (arg == "--export-state")
+        throw std::runtime_error("Missing Pontar option");
+      if (arg == "--export-state")
         options.output = argv[i];
       else {
         double v = cryo::number(argv[i]);
         if (!(v >= 1 && v == std::floor(v) &&
               v <= (arg == "--view" ? 8 : 10000000)))
-          throw std::runtime_error("Invalid Krka steps or view");
+          throw std::runtime_error("Invalid Pontar steps or view");
         if (arg == "--view")
           options.view = int(v) - 1;
         else
@@ -1634,8 +1639,11 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("Missing flood input");
       if (arg == "--survey")
         survey = argv[i];
-      else
+      else {
         inlet = cryo::number(argv[i]);
+        if (!(inlet >= 0 && inlet <= 10000))
+          throw std::runtime_error("Invalid inlet");
+      }
     } else if (arg == "--storm") {
       if (++i >= argc)
         throw std::runtime_error("Expected net storm intensity");
@@ -1718,18 +1726,20 @@ int main(int argc, char **argv) try {
   if (!survey.empty() && (storm < 0 || startYears || climate.rainMmYear != 0))
     throw std::runtime_error(
         "Use --survey with --storm and no --years or --rain");
-  if (!(inlet >= 0 && inlet <= 10000) || (inlet != 1150 && survey.empty()))
+  if (inlet < 0)
+    inlet = scene == Scene::Pontar ? 240 : 1150;
+  if (scene != Scene::Pontar && inlet != 1150 && survey.empty())
     throw std::runtime_error("Use --inlet 0..10000 with --survey");
-  if (scene == Scene::Krka) {
-    if (startYears || climate.rainMmYear || !survey.empty() ||
+  if (scene == Scene::Pontar) {
+    if (inlet > 1200 || startYears || climate.rainMmYear || !survey.empty() ||
         std::abs(climate.currentMS) > 2 || climate.tideM < 0 ||
         climate.tideM > 4)
-      throw std::runtime_error(
-          "Krka supports --storm, --current and --tide for events");
+      throw std::runtime_error("Pontar supports --inlet 0..1200, --storm, "
+                               "--current and --tide for events");
     if (options.steps || !options.output.empty())
       mode = "--sample";
   }
-  if (storm >= 0 && scene != Scene::Krka &&
+  if (storm >= 0 && scene != Scene::Pontar &&
       (scene != Scene::Meander || mode == "--timelapse"))
     throw std::runtime_error(
         "Use --storm with --meander outside timelapse mode");
