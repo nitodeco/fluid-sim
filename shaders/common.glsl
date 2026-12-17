@@ -49,31 +49,39 @@ layout(std430, binding = 11) buffer SortedParticles {
   uvec4 sortedParticles[];
 };
 #ifdef FILL_TANK
-// APIC affine velocity per particle (Jiang et al. 2015), nine halves in five
-// words, sorted alongside the particles.
-layout(std430, binding = 16) buffer Affine { uint affine[]; };
-layout(std430, binding = 17) buffer SortedAffine { uint sortedAffine[]; };
+// APIC affine velocity per particle (Jiang et al. 2015) in one aligned record:
+// nine 10-bit signed components relative to a shared half-float scale.
+layout(std430, binding = 16) buffer Affine { uvec4 affine[]; };
+layout(std430, binding = 17) buffer SortedAffine { uvec4 sortedAffine[]; };
+const float affineSteps = 511.;
+vec3 unpackTriple(uint word) {
+  ivec3 raw = ivec3(word, word >> 10, word >> 20) & 1023;
+  return vec3(raw - (raw >> 9) * 1024) / affineSteps;
+}
+uint packTriple(vec3 values) {
+  uvec3 raw = uvec3(ivec3(round(clamp(values, -1., 1.) * affineSteps)) & 1023);
+  return raw.x | (raw.y << 10) | (raw.z << 20);
+}
 mat3 readAffine(int id) {
-  vec2 a = unpackHalf2x16(affine[id * 5]),
-       b = unpackHalf2x16(affine[id * 5 + 1]),
-       c = unpackHalf2x16(affine[id * 5 + 2]),
-       d = unpackHalf2x16(affine[id * 5 + 3]),
-       e = unpackHalf2x16(affine[id * 5 + 4]);
-  return mat3(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, e.x);
+  uvec4 record = affine[id];
+  float scale = unpackHalf2x16(record.w).x;
+  return mat3(unpackTriple(record.x), unpackTriple(record.y),
+              unpackTriple(record.z)) *
+         scale;
 }
 void writeAffine(int id, mat3 m) {
-  affine[id * 5] = packHalf2x16(vec2(m[0][0], m[0][1]));
-  affine[id * 5 + 1] = packHalf2x16(vec2(m[0][2], m[1][0]));
-  affine[id * 5 + 2] = packHalf2x16(vec2(m[1][1], m[1][2]));
-  affine[id * 5 + 3] = packHalf2x16(vec2(m[2][0], m[2][1]));
-  affine[id * 5 + 4] = packHalf2x16(vec2(m[2][2], 0));
+  float scale = max(max(max(abs(m[0]), abs(m[1])), abs(m[2])).x,
+                    max(max(abs(m[0]), abs(m[1])), abs(m[2])).y);
+  scale = max(scale, max(max(abs(m[0]), abs(m[1])), abs(m[2])).z);
+  float inverse = scale > 0. ? 1. / scale : 0.;
+  affine[id] = uvec4(packTriple(m[0] * inverse), packTriple(m[1] * inverse),
+                     packTriple(m[2] * inverse), packHalf2x16(vec2(scale, 0)));
 }
 #endif
 void copyParticle(int from, int to) {
   sortedParticles[to] = packedParticles[from];
 #ifdef FILL_TANK
-  for (int k = 0; k < 5; k++)
-    sortedAffine[to * 5 + k] = affine[from * 5 + k];
+  sortedAffine[to] = affine[from];
 #endif
 }
 #else

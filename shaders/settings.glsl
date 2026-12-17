@@ -19,6 +19,7 @@ layout(push_constant) uniform Settings {
   int calm;
   vec2 target;
   float offshore;
+  int emissionBatch;
 };
 
 mat3 cameraBasis() {

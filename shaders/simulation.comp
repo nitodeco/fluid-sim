@@ -28,8 +28,11 @@ float momentumScale() {
   return samplesPerCell > 80 ? 524288.0 / samplesPerCell : 4096.0;
 }
 #ifdef FILL_TANK
-// APIC replaces the FLIP blend, so the grid carries the full update.
+// The staggered tank gather blends FLIP itself, so the folded grid field
+// carries the full update.
 const float flip = 0.;
+const float flipRelaxationSeconds = .25;
+const float densityRelaxationSeconds = .05;
 #else
 const float flip = 0.855;
 #endif
@@ -37,28 +40,35 @@ const float flip = 0.855;
 // Staggered APIC gather. Each component interpolates its own MAC faces, so
 // prescribed inflow and wall faces act exactly where they lie. A face carries
 // data when it touches liquid; the interpolant is normalized over those faces.
-vec3 gatherStaggered(vec3 pos, out mat3 gradient) {
+// Faces hold the new velocity and this step's change as half pairs. The
+// lowest mantissa bit of the change marks faces that touch liquid.
+vec3 gatherStaggered(vec3 pos, out mat3 gradient, out vec3 change) {
   vec3 velocity, rows[3];
   [[unroll]] for (int axis = 0; axis < 3; axis++) {
     vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
     vec3 fraction = fract(face);
-    float weighted = 0, coverage = 0;
+    float weighted = 0, coverage = 0, changed = 0;
     vec3 valueSlope = vec3(0), coverageSlope = vec3(0);
     [[unroll]] for (int corner = 0; corner < 8; corner++) {
       ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
       ivec3 node = ivec3(face) + offset;
-      vec4 sampled = pressure[node.x + grid.x * (node.y + grid.y * node.z)];
-      float valid = float((floatBitsToInt(sampled.w) >> axis) & 1);
+      uint packedFace = floatBitsToUint(
+          pressure[node.x + grid.x * (node.y + grid.y * node.z)][axis]);
+      float valid = float((packedFace >> 16) & 1u);
+      vec2 face = unpackHalf2x16(packedFace);
       vec3 factors = mix(1 - fraction, fraction, vec3(offset));
       vec3 slope = (vec3(offset) * 2. - 1.) * vec3(factors.y * factors.z,
                                                    factors.x * factors.z,
                                                    factors.x * factors.y);
-      weighted += valid * sampled[axis] * factors.x * factors.y * factors.z;
-      coverage += valid * factors.x * factors.y * factors.z;
-      valueSlope += valid * sampled[axis] * slope;
+      float weight = valid * factors.x * factors.y * factors.z;
+      weighted += weight * face.x;
+      changed += weight * face.y;
+      coverage += weight;
+      valueSlope += valid * face.x * slope;
       coverageSlope += valid * slope;
     }
     velocity[axis] = weighted / max(coverage, .001);
+    change[axis] = changed / max(coverage, .001);
     rows[axis] = coverage < .25
                      ? vec3(0)
                      : (valueSlope - velocity[axis] * coverageSlope) / coverage;
@@ -148,7 +158,13 @@ void transfer(int id, bool scatter) {
   mat3 affineVelocity = mat3(0);
   if (samplesPerCell > 8) {
 #ifdef FILL_TANK
-    velocity = gatherStaggered(pos, affineVelocity);
+    // Blend APIC with FLIP. The APIC share relaxes particle velocity toward
+    // the grid at a fixed rate per second, so numerical damping does not grow
+    // as the CFL controller shortens the step.
+    vec3 change;
+    vec3 interpolated = gatherStaggered(pos, affineVelocity, change);
+    float flipShare = exp(-dt / flipRelaxationSeconds);
+    velocity = interpolated + flipShare * (velocity + change - interpolated);
 #else
     velocity = gatherDense(pos, velocity, affineVelocity);
 #endif
@@ -245,7 +261,11 @@ void transfer(int id, bool scatter) {
         atomicAdd(impulses, 1u);
       }
     }
-    int segments = scene == pipes || scene == turbine || fallingBody() ? 2 : 1;
+    // Contact sub-segments keep fast particles from tunnelling through solids.
+    int segments = scene == pipes || scene == turbine || fallingBody() ? 2
+                   : scene == fillScene
+                       ? clamp(int(ceil(length(velocity) * dt / .5)), 1, 4)
+                       : 1;
     for (int step = 0; step < segments; step++) {
       vec3 start = pos;
       pos += velocity * (dt / segments);
@@ -261,7 +281,7 @@ void transfer(int id, bool scatter) {
       }
       if (pos.x > 45.4 && pos.y < 1.6) {
         if (atomicAdd(outflow, 1u) == 0u)
-          branches.x = uint(round(simulationSeconds / dt)) + 1u;
+          branches.x = uint(round(simulationSeconds * 1000.)) + 1u;
         writeParticle(id, Particle(vec4(0), vec4(0)));
 #ifdef FILL_TANK
         writeAffine(id, mat3(0));
@@ -463,6 +483,15 @@ void main() {
     advanceMist(id);
     return;
   }
+  if (pass == 18) {
+    // Publish the peak particle speed of the finished frame for the host's
+    // CFL step choice.
+    if (id == 0) {
+      lateBranches.y = impulses;
+      impulses = 0u;
+    }
+    return;
+  }
   if (pass == 9) {
     if (scene >= falls && id < mistSlots) {
       mist[2 * id] = vec4(0);
@@ -524,11 +553,13 @@ void main() {
     bool dormant =
         valid && scene == fillScene && readParticle(id).position.x == 0.;
     if (dormant && pass == 6) {
-      int batch = 6 * samplesPerCell;
-      int lane = id - terrainStride * batch;
+      // The host sizes each batch to the nozzle flux over this step and
+      // places it after the slots consumed since the last sort.
+      int batch = emissionBatch;
+      int lane = id - terrainStride;
       if (lane >= 0 && lane < batch) {
         vec3 r = samplePoint(uint(lane) + 1u +
-                             uint(round(simulationSeconds / dt)) * uint(batch));
+                             uint(round(simulationSeconds * 720.)) * 4096u);
         vec3 start =
             vec3(7. + 3. * r.x, 33.8 - (15. * dt) * r.y, 4. + 16. * r.z);
         writeParticle(
@@ -551,6 +582,14 @@ void main() {
       valid = false;
     int cell = indexOf(ivec3(particle.position.xyz));
     vec3 carried = particle.velocity.xyz;
+#ifdef FILL_TANK
+    if (pass == 6) {
+      float peak = subgroupMax(valid ? length(carried) : 0.);
+      // Most subgroups fall below the running peak, so read before the atomic.
+      if (subgroupElect() && floatBitsToUint(peak) > impulses)
+        atomicMax(impulses, floatBitsToUint(peak));
+    }
+#endif
 #ifdef FILL_TANK
     // APIC: the affine field moves momentum from the particle to its cell
     // center.
@@ -617,10 +656,16 @@ void main() {
           cells[upper].velocity[axis] - flip * cells[upper].initial[axis];
     }
 #ifdef FILL_TANK
-    int valid = 0;
-    for (int axis = 0; axis < 3; axis++)
-      valid |= int(liquid(id) || liquid(indexOf(pos - axes[axis]))) << axis;
-    pressure[id] = vec4(cells[id].velocity.xyz, intBitsToFloat(valid));
+    vec3 velocity = cells[id].velocity.xyz,
+         change = velocity - cells[id].initial.xyz;
+    for (int axis = 0; axis < 3; axis++) {
+      uint valid = uint(liquid(id) || liquid(indexOf(pos - axes[axis]))) << 16;
+      uint packedFace =
+          (packHalf2x16(vec2(velocity[axis], change[axis])) & ~(1u << 16)) |
+          valid;
+      pressure[id][axis] = uintBitsToFloat(packedFace);
+    }
+    pressure[id].w = 0.;
 #else
     pressure[id] = liquid(id) ? vec4(update * 0.5, 1) : vec4(0);
 #endif
@@ -698,7 +743,12 @@ void main() {
     // Sparse surface cells can expand but must not pull fluid out of the air.
     float relativeDensity = float(cells[id].weights.w) / samplesPerCell;
     float excess = clamp(relativeDensity - 1.0, interior ? -0.5 : 0.0, 0.5);
+#ifdef FILL_TANK
+    // Relax particle density drift toward rest at a fixed rate per second.
+    float compression = .125 / densityRelaxationSeconds;
+#else
     float compression = samplesPerCell > 8 ? 0.48 : 0.35;
+#endif
     float expansion = samplesPerCell > 8 ? 0.16 : 0.48;
     pressure[id].y = float(blocked);
     pressure[id].z =

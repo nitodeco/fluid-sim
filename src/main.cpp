@@ -11,6 +11,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -84,6 +85,7 @@ struct Settings {
   int raysPerAxis = 8, texelsPerAxis = 4;
   int calm = 0;
   float targetX = 0, targetZ = 0, offshore = 0;
+  int emissionBatch = 0;
   bool packed() const { return samplesPerCell > 80 || scene == Scene::Fill; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
@@ -222,6 +224,8 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
   std::array<std::pair<double, int>, 20> fallProfile{};
+  double pipeSpeed = 0;
+  int pipeParticles = 0;
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
@@ -233,6 +237,11 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
         p.position[1] > 26 && p.position[1] < 27 && p.velocity[1] < 0) {
       fallSpeed -= p.velocity[1] * settings.spacing;
       ++falling;
+    }
+    if (settings.scene == Scene::Fill && p.position[0] > 44.5 &&
+        p.position[0] < 53.5) {
+      pipeSpeed += p.velocity[0] * settings.spacing;
+      ++pipeParticles;
     }
     if (settings.scene == Scene::Fill && p.position[0] < 14 &&
         p.position[1] > 14 && p.position[1] < 34 && p.velocity[1] < 0) {
@@ -267,6 +276,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (falling)
     std::cout << "Sheet velocity at 44 cm drop " << fallSpeed / falling
               << " m/s\n";
+  if (pipeParticles)
+    std::cout << "Pipe holds " << pipeParticles << " particles at mean "
+              << pipeSpeed / pipeParticles << " m/s along x\n";
   if (std::getenv("FLUID_FALL_PROFILE"))
     for (int row = 19; row >= 0; row--) {
       const auto [speedSum, members] = fallProfile.at(row);
@@ -407,6 +419,11 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
   if (!output || bright < 1000 || dark < 1000)
     throw std::runtime_error("Invalid bay image");
 }
+// Glass tank controls set from the command line.
+struct TankOptions {
+  double courant = 1.;
+};
+TankOptions tankOptions;
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate, const cryo::Case &transferCase, int startYears,
           unsigned terrainSeed, basin::Climate climate, double storm,
@@ -729,8 +746,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                  (cellCount + count + sortBlocks) * sizeof(uint32_t)),
         allocate(*device, gpu, count * sizeof(uint32_t)),
         allocate(*device, gpu, cellCount * 4 * sizeof(int32_t)),
-        allocate(*device, gpu, fill ? count * 5 * sizeof(uint32_t) : 16),
-        allocate(*device, gpu, fill ? count * 5 * sizeof(uint32_t) : 16)};
+        allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16),
+        allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
@@ -813,7 +830,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
-  int sinceSort = 0;
+  // The tank advances whole display intervals in CFL-limited substeps. The
+  // nozzle releases 720 particles per second per unit of sample density,
+  // rounded so the cumulative release stays exact.
+  const double nozzleParticlesPerSecond = 720. * samples;
+  double fillSeconds = 0, emissionTarget = 0;
+  uint64_t emittedParticles = 0;
+  int consumedSinceSort = 0, fillSubsteps = 0;
   uint32_t steadyStart = 0;
   bool spaceHeld = false, waterHeld = false, waterClock = false;
   auto previous = start;
@@ -1344,15 +1367,34 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
                             : steps < 2 * stepRate                    ? 0.25f
                                                                       : 1.f;
-      // Reuse a sorted pool for six steps. New drops consume a separate
-      // range of empty slots each step until the next sort.
-      if (stepCount > 0 && (!fill || !steps || sinceSort + stepCount > 6)) {
-        sinceSort = 0;
+      int substepCount = stepCount;
+      const double baseDt = settings.dt;
+      if (fill && stepCount > 0) {
+        const auto *stats = static_cast<const Mechanics *>(
+            device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
+        const float peakCellsPerSecond = std::bit_cast<float>(stats->lateRight);
+        device->unmapMemory(*buffers[10].memory);
+        substepCount =
+            std::clamp(int(std::ceil(stepCount * baseDt * peakCellsPerSecond /
+                                     tankOptions.courant)),
+                       stepCount, 3 * stepCount);
+        fillSubsteps += substepCount;
+      }
+      const int pendingEmission =
+          fill ? int(std::ceil(nozzleParticlesPerSecond * stepCount * baseDt)) +
+                     substepCount
+               : 0;
+      // Reuse a sorted pool while the dormant front holds the coming release.
+      // New drops consume a separate range of empty slots each step.
+      if (stepCount > 0 &&
+          (!fill || !steps ||
+           consumedSinceSort + pendingEmission > 48 * samples)) {
+        consumedSinceSort = 0;
         // Only sort slots that could have received water. Both buffers
         // start empty, so newly exposed slots are safe after a parity swap.
         if (fill)
-          settings.grid[3] = std::min(
-              count, (std::min(steps, volumeCells / 6) + 8) * 6 * samples);
+          settings.grid[3] = int(std::min<uint64_t>(
+              count, emittedParticles + 48 * uint64_t(samples)));
         for (int pass : {10, 11, 12, 14, 15, 13})
           dispatch(pass, pass == 10                 ? cellCount
                          : pass == 14               ? 128
@@ -1362,8 +1404,17 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
                                sets[parity], {});
       }
-      for (int substep = 0; substep < stepCount; substep++) {
-        settings.simulationSeconds = steps * settings.dt;
+      for (int substep = 0; substep < substepCount; substep++) {
+        if (fill) {
+          settings.dt = float(stepCount * baseDt / substepCount);
+          settings.simulationSeconds = float(fillSeconds);
+          emissionTarget += nozzleParticlesPerSecond * settings.dt;
+          settings.emissionBatch =
+              int(std::llround(emissionTarget) - int64_t(emittedParticles));
+          emittedParticles += settings.emissionBatch;
+          fillSeconds += settings.dt;
+        } else
+          settings.simulationSeconds = steps * settings.dt;
         dispatch(0, cellCount);
         if (!dense)
           dispatch(1, count);
@@ -1383,12 +1434,20 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         dispatch(5, cellCount);
         if (dense)
           dispatch(8, cellCount);
-        if (fill)
-          settings.terrainStride = sinceSort++;
+        if (fill) {
+          settings.terrainStride = consumedSinceSort;
+          consumedSinceSort += settings.emissionBatch;
+        }
         dispatch(6, settings.grid[3]);
         if (lab)
           dispatch(17, mistSlots);
-        steps++;
+        if (!fill)
+          steps++;
+      }
+      if (fill && stepCount > 0) {
+        dispatch(18, 1);
+        steps += stepCount;
+        settings.dt = float(baseDt);
       }
       settings.simulationSeconds = steps * settings.dt;
       if (!fill || !options.steps || steps >= options.steps) {
@@ -1681,14 +1740,23 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         expected = int(stats.emissions - stats.outlet);
         std::cout << "Emitted " << stats.emissions << " exited " << stats.outlet
                   << " active " << expected << " first discharge s "
-                  << stats.left / 120. << " pipe entries "
-                  << stats.gateCrossings << " spray tracers " << stats.impacts
-                  << " mist tracers " << stats.lateLeft << "\n";
-        if (stats.emissions != unsigned(steps) * 6u * unsigned(samples) ||
-            stats.closedLeaks ||
+                  << (stats.left ? (stats.left - 1) / 1000. : 0.)
+                  << " pipe entries " << stats.gateCrossings
+                  << " spray tracers " << stats.impacts << " mist tracers "
+                  << stats.lateLeft << "\n";
+        std::cout << "Physics substeps " << fillSubsteps << " over "
+                  << steps / 120. << " s, mean dt "
+                  << 1000. * steps / 120. / std::max(1, fillSubsteps)
+                  << " ms, last frame peak speed "
+                  << std::bit_cast<float>(stats.lateRight) * settings.spacing
+                  << " m/s\n";
+        // The mean level reaches the 0.918 m pipe invert after 20.1 s. Waves
+        // may spill a crest earlier, but not before 85% of that volume.
+        constexpr uint32_t earliestDischargeMs = 17'100;
+        if (stats.emissions != emittedParticles || stats.closedLeaks ||
             (steps >= 240 && (!stats.impacts || !stats.lateLeft)) ||
             ((mode == "--settle" || record || options.steps >= 6000) &&
-             (!stats.outlet || stats.left < 2400)))
+             (!stats.outlet || stats.left < earliestDischargeMs)))
           invalidFlow = true;
       }
       if (!std::isfinite(stats.angle + stats.omega + stats.speed +
@@ -1753,7 +1821,8 @@ int main(int argc, char **argv) try {
           << "fluid [--tank | --fill | --river | --dam | --bay] [--gate "
              "0..100]\n"
              "  G --fill  Glass tank with an overhead inlet and overflow pipe. "
-             "--fill-video emits 50 s of 60 fps BGRA.\n"
+             "--fill-video emits 50 s of 60 fps BGRA. --courant C caps "
+             "particle travel per substep in cells (default 1).\n"
              "  --pontar [--view 1..8] [--steps N] [--export-state FILE] "
              "[--inlet m3/s] [--seed N] [--tour]\n"
              "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
@@ -1843,6 +1912,12 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("Missing case file");
       transferCase = cryo::readCase(argv[i]);
       scene = Scene::Refuel;
+    } else if (arg == "--courant") {
+      if (++i >= argc)
+        throw std::runtime_error("Missing Courant number");
+      tankOptions.courant = cryo::number(argv[i]);
+      if (!(tankOptions.courant >= .1 && tankOptions.courant <= 4))
+        throw std::runtime_error("Courant number must lie in 0.1..4");
     } else if (arg == "--fill")
       scene = Scene::Fill;
     else if (arg == "--waterfall")
