@@ -10,6 +10,7 @@ layout(std430, binding = 2) buffer Pixels { Pixel pixels[]; };
 layout(std430, binding = 3) buffer Image { uint rgba[]; };
 layout(std430, binding = 5) buffer Light { uint columns[]; };
 const vec3 light = vec3(-0.4, 0.8, 0.3);
+#include "caustics.glsl"
 int columnIndex(ivec2 cell) {
   ivec2 size = grid.xz + grid.y;
   cell = clamp(cell, ivec2(0), size - 1);
@@ -82,6 +83,8 @@ vec3 environment(vec3 origin, vec3 ray) {
                      smoothstep(0, 28, border));
   if (border < 18)
     floorColor *= 1 - vec3(0.65, 0.43, 0.3) * shadow(floorPos + 0.5 * grid.xz);
+  if (border < 0)
+    floorColor *= 0.78 + 0.38 * caustic(floorPos + 0.5 * grid.xz);
   return mix(floorColor, sky,
              smoothstep(4.3, 15.0, length(floorPos) * cellMeters));
 }
@@ -96,6 +99,9 @@ void main() {
     if (id >= grid.w)
       return;
     vec3 particle = particles[id].position.xyz;
+    if (particles[id].position.w > 0.3)
+      atomicMax(heights[int(particle.x) + grid.x * int(particle.z)],
+                floatBitsToUint(particle.y));
     vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
     atomicAdd(columns[columnIndex(ivec2(projected + 0.5 * grid.y))], 1);
     if (particles[id].position.w == 0)
@@ -126,13 +132,18 @@ void main() {
     return;
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
   if (pass == 0) {
+    if (id < grid.x * grid.z)
+      heights[id] = 0;
+    if (id < grid.x * grid.z * texelsPerAxis * texelsPerAxis)
+      flux[id] = 0;
     pixels[id].depth = floatBitsToUint(farPlane);
     pixels[id].backDepth = 0;
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
       columns[id] = 0;
-  } else if (pass == 2)
+  } else if (pass == 2) {
+    traceLight(id);
     pixels[id].horizontal = filterDepth(pos, false);
-  else if (pass == 3)
+  } else if (pass == 3)
     pixels[id].surface = filterDepth(pos, true);
   else if (pass == 4) {
     vec2 uv = (vec2(pos) + 0.5 - center) / focal;
