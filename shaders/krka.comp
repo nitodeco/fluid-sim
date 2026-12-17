@@ -1,0 +1,86 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128) in;
+#include "settings.glsl"
+layout(std430, binding = 0) readonly buffer State { vec4 cells[]; };
+layout(std430, binding = 1) writeonly buffer Destination { vec4 updated[]; };
+layout(std430, binding = 4) readonly buffer Sources { vec2 boundary[]; };
+layout(std430, binding = 5) buffer Exchange { vec4 ledger[]; };
+const float g = 9.81;
+// Rotate each face outward. Hydrostatic reconstruction cancels the pressure
+// of the stationary column on both sides, including partly dry faces.
+vec3 flux(vec4 a, vec4 b, vec2 outward) {
+  float crest = max(a.x, b.x);
+  precise float ah = a.x + a.y;
+  precise float bh = b.x + b.y;
+  float h = max(0., min(a.y, ah - crest)), k = max(0., min(b.y, bh - crest));
+  if (a.x == crest)
+    h = a.y;
+  if (b.x == crest)
+    k = b.y;
+  if (h + k == 0.)
+    return vec3(0);
+  float u = dot(a.zw, outward), v = dot(b.zw, outward);
+  float c = sqrt(g * h), d = sqrt(g * k);
+  float lo = min(0., k == 0. ? u - c : min(u - c, v - d));
+  float hi = max(0., h == 0. ? v + d : max(u + c, v + d));
+  if (h == 0.)
+    lo = min(0., v - 2. * d);
+  if (k == 0.)
+    hi = max(0., u + 2. * c);
+  float left = hi * h * (u - lo), right = -lo * k * (v - hi);
+  // Avoid cancellation of equal wave fluxes over a deep, still sea.
+  precise float mass = (hi * h * u - lo * k * v) + hi * lo * (k - h);
+  return vec3(mass, left * a.zw + right * b.zw -
+                        .5 * g * lo * ((k - h) * (k + h)) * outward) /
+         max(1.e-9, hi - lo);
+}
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= grid.w)
+    return;
+  vec4 a = cells[i];
+  ivec2 p = ivec2(i % grid.x, i / grid.x);
+  vec2 supply = boundary[i];
+  float volume =
+      supply.x * dt / (cellMeters * cellMeters) + (1. - supply.y) * force * dt;
+  vec3 delta = vec3(volume, 0, 0);
+  float ocean = 0.;
+  const ivec2 offsets[4] =
+      ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+  for (int j = 0; j < 4; j++) {
+    ivec2 pos = p + offsets[j];
+    vec2 dir = vec2(offsets[j]);
+    bool outside =
+        any(lessThan(pos, ivec2(0))) || any(greaterThanEqual(pos, grid.xz));
+    vec4 b;
+    if (!outside)
+      b = cells[pos.y * grid.x + pos.x];
+    else if (supply.y > 0.)
+      b = vec4(a.x, max(0., offshore - a.x), mouse);
+    else
+      b = vec4(a.xy, reflect(a.zw, dir));
+    vec3 change = flux(a, b, dir) * (dt / cellMeters);
+    delta -= change;
+    if (outside && supply.y > 0.)
+      ocean -= change.x;
+  }
+  // Carry increments smaller than a depth ulp into the following step.
+  precise float increment = delta.x + ledger[i].z;
+  precise float depth = a.y + increment;
+  precise float remainder = increment - (depth - a.y);
+  ledger[i].z = remainder;
+  vec2 velocity = vec2(0.);
+  if (depth > 1.e-5) {
+    velocity = (a.y * a.zw + delta.yz) / depth;
+    float n = supply.y > 0. ? .024 : .036;
+    velocity /= 1. + dt * g * n * n * length(velocity) / pow(depth, 4. / 3.);
+  }
+  float courant =
+      dt * (max(abs(velocity.x), abs(velocity.y)) + sqrt(g * max(0., depth))) /
+      cellMeters;
+  if (ocean != 0. || depth < 0. || courant > .24 || isnan(courant) ||
+      isinf(courant))
+    ledger[i].xy += vec2(ocean, depth < 0. || !(courant <= .24) ? 1. : 0.);
+  updated[i] = vec4(a.x, max(depth, 0.), velocity);
+}
