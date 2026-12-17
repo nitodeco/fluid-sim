@@ -74,7 +74,7 @@ void transfer(int id, bool scatter) {
                          max(breaking,
                              spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
-  particles[id].position.w = spray ? 0.265 : (exposed ? 0.57 : 0.0);
+  particles[id].position.w = spray ? 0.115 : (exposed ? 0.57 : 0.0);
   pos += velocity * dt;
   vec3 bounded = clamp(pos, vec3(1.23), vec3(grid.xyz) - 1.23);
   bvec3 collision = notEqual(pos, bounded);
