@@ -28,7 +28,8 @@ target_compile_features(fluid PRIVATE cxx_std_23)
 target_link_libraries(fluid PRIVATE Vulkan::Vulkan glfw cryogenics)
 target_compile_options(fluid PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(fluid PRIVATE SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-foreach(shader refuel bay simulation surface pressure simulation-packed surface-packed)
+configure_file(assets/ravine.rgba ravine.rgba COPYONLY)
+foreach(shader creek refuel bay simulation surface pressure simulation-packed surface-packed)
   string(REPLACE "-packed" "" source "${shader}")
   set(defines)
   if(shader MATCHES "-packed$")
@@ -38,7 +39,7 @@ foreach(shader refuel bay simulation surface pressure simulation-packed surface-
   add_custom_command(OUTPUT "${output}"
     COMMAND Vulkan::glslc --target-env=vulkan1.2 -O ${defines} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${output}"
     COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${output}"
-    DEPENDS shaders/geometry.glsl shaders/mechanics.glsl shaders/apparatus.glsl shaders/${source}.comp shaders/common.glsl shaders/settings.glsl shaders/coast.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
+    DEPENDS shaders/creek_view.glsl shaders/geometry.glsl shaders/mechanics.glsl shaders/apparatus.glsl shaders/${source}.comp shaders/common.glsl shaders/settings.glsl shaders/coast.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
   target_sources(fluid PRIVATE "${output}")
 endforeach()
 enable_testing()
@@ -59,7 +60,8 @@ add_test(NAME bay_rest COMMAND fluid --bay-rest)
 add_test(NAME ultra_bay COMMAND fluid --bay --ultra --sample)
 set_tests_properties(bay_flow bay_rest ultra_bay PROPERTIES RESOURCE_LOCK bay_image)
 add_test(NAME transfer_display COMMAND fluid --case ${CMAKE_CURRENT_SOURCE_DIR}/examples/transfer.case --benchmark)
-set(fluid_tests transfer_display ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
+add_test(NAME creek_balance COMMAND fluid --creek --settle)
+set(fluid_tests creek_balance transfer_display ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
   river_flow dam_closed dam_partial gate_cycle)
 add_test(NAME pipe_flow COMMAND fluid --pipes --settle)
 list(APPEND fluid_tests pipe_flow)

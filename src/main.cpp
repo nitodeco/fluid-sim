@@ -1,3 +1,4 @@
+#include "creek.hpp"
 #include "refuel_display.hpp"
 #include <cstring>
 #define GLFW_INCLUDE_VULKAN
@@ -34,7 +35,8 @@ enum class Scene {
   Drop,
   Pipes,
   Cage,
-  Refuel
+  Refuel,
+  Creek
 };
 constexpr bool fallingBody(Scene scene) {
   return scene == Scene::Drop || scene == Scene::Cage;
@@ -352,9 +354,10 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
 }
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate, const cryo::Case &transferCase) {
-  const bool bay = scene == Scene::Bay;
+  const bool stream = scene == Scene::Creek;
+  const bool bay = scene == Scene::Bay || stream;
   const bool refuel = scene == Scene::Refuel;
-  const bool lab = scene >= Scene::Waterfall && !refuel;
+  const bool lab = scene >= Scene::Waterfall && !refuel && !stream;
   cryo::Panel panel(transferCase);
   const int experiment = int(scene) - int(Scene::Waterfall);
   Settings settings;
@@ -386,6 +389,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.angle = 0.28f;
     settings.samplesPerCell = 0;
   }
+  if (stream) {
+    settings.grid[0] = samples >= 800 ? 512 : samples == 8 ? 128 : 256;
+    settings.grid[2] = settings.grid[0] * 4;
+    settings.spacing = 16.f / settings.grid[0];
+    settings.gateOpen = 1;
+    settings.samplesPerCell = 4;
+  }
   if (valley) {
     settings.grid[0] = valleyWidth;
     settings.grid[1] = valleyHeight;
@@ -409,7 +419,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   Scene nextScene = scene;
   bool initialize = true;
   Settings cachedView;
-  const int stepRate = bay ? bayRate : 120;
+  const int stepRate = stream ? 210 * settings.grid[0] / 256 / 30 * 30
+                       : bay  ? bayRate
+                              : 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown",
@@ -525,9 +537,22 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                          size_t(4), size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
   } else if (bay) {
-    for (size_t bytes : {size_t(cellCount) * 16, size_t(cellCount) * 16,
-                         size_t(cellCount) * 8, size_t(pixelCount) * 4})
+    for (size_t bytes :
+         {size_t(cellCount) * 16, size_t(cellCount) * 16,
+          size_t(cellCount) * (stream ? 16 : 8), size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
+    if (stream) {
+      for (size_t bytes :
+           {size_t(cellCount) * 16, size_t(cellCount) * 16, creek::bytes,
+            size_t(cellCount) * 4 * 16, size_t(pixelCount) * 4})
+        buffers.push_back(allocate(*device, gpu, bytes));
+      auto env = *buffers[6].memory;
+      creek::load(
+          static_cast<uint32_t *>(device->mapMemory(env, 0, VK_WHOLE_SIZE)));
+      device->unmapMemory(env);
+      std::cout << 4 * cellCount << " advected tracers at " << settings.spacing
+                << " m grid spacing\n";
+    }
   } else {
     std::array particleBuffers = {
         allocate(*device, gpu, particleBytes),
@@ -576,7 +601,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   for (unsigned parity = 0; parity < sets.size(); parity++)
     for (unsigned i = 0; i < buffers.size(); i++) {
       unsigned source = i;
-      if ((bay || refuel) && i < 2)
+      if (((bay || refuel) && i < 2) || (stream && (i == 4 || i == 5)))
         source = i ^ parity;
       if (!bay && !refuel)
         for (auto [first, second] : sortedPairs)
@@ -589,7 +614,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   unsigned parity = 0;
   auto simulation =
       refuel ? loadPipeline(*device, *pipelineLayout, "/refuel.spv")
-      : bay  ? loadPipeline(*device, *pipelineLayout, "/bay.spv")
+      : bay  ? loadPipeline(*device, *pipelineLayout,
+                            stream ? "/creek.spv" : "/bay.spv")
              : loadPipeline(*device, *pipelineLayout,
                             settings.packed() ? "/simulation-packed.spv"
                                               : "/simulation.spv");
@@ -684,6 +710,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (int index = 0; index < int(labNames.size()); ++index)
         if (glfwGetKey(window, GLFW_KEY_F5 + index))
           nextScene = Scene(int(Scene::Waterfall) + index);
+      if (glfwGetKey(window, GLFW_KEY_F12))
+        nextScene = Scene::Creek;
       if (glfwGetKey(window, GLFW_KEY_F11))
         nextScene = Scene::Refuel;
       if (nextScene != scene)
@@ -711,13 +739,22 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         initialize = true;
         if (refuel)
           panel = cryo::Panel(transferCase);
-        settings.gateOpen = gate;
+        settings.gateOpen = stream ? 1 : gate;
         steps = 0;
         settings.targetX = settings.targetZ = 0;
         parity = 0;
         if (!bay && !refuel)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
+      }
+      if (stream) {
+        settings.gateOpen =
+            std::clamp(settings.gateOpen +
+                           cameraStep * (glfwGetKey(window, GLFW_KEY_UP) -
+                                         glfwGetKey(window, GLFW_KEY_DOWN)),
+                       .25f, 1.5f);
+        settings.calm = glfwGetKey(window, GLFW_KEY_E);
+        settings.zoom = std::max(1.f, settings.zoom);
       }
       if (refuel) {
         auto &b = panel.run.inlet;
@@ -803,7 +840,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               "Arrows orbit | +/- zoom",
                               labNames[experiment], titleFrames / seconds);
         title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes F10 Cage";
-        title += " | F11 Refuel";
+        title += " | F11 Refuel | F12 Creek";
+        if (stream)
+          title = std::format("Glacial creek | {:.0f} FPS | Inlet {:.0f}% "
+                              "Up/Down | Hold E erosion | +/- zoom | R reset",
+                              titleFrames / seconds, settings.gateOpen * 100);
         if (refuel)
           title = std::format(
               "Liquid nitrogen | {:.0f} FPS | F1-F10 scenes | R reset",
@@ -864,7 +905,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     auto dispatch = [&](int pass, int items) {
       settings.pass = pass;
       cmd.pushConstants(*pipelineLayout, stage, 0, sizeof(settings), &settings);
-      if (bay && pass != 2)
+      if (stream && pass == 3)
+        cmd.dispatch(settings.grid[0] / 128, settings.grid[2] * 4, 1);
+      else if (bay && pass != 2 && pass != 4)
         cmd.dispatch(settings.grid[0] / 128, settings.grid[2], 1);
       else
         cmd.dispatch((items + 127) / 128, 1, 1);
@@ -882,6 +925,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
     if (initialize && !refuel) {
       dispatch(9, lab ? std::max(count, mistSlots) : count);
+      if (stream) {
+        parity ^= 1;
+        cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                               sets[parity], {});
+      }
       initialize = false;
       // Dense substeps gather particles for the next substep as they move.
       if (dense && !bay) {
@@ -891,11 +939,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     auto now = std::chrono::steady_clock::now();
     accumulated =
-        paused ? 0
-               : std::min(
-                     8.0 * settings.dt,
-                     accumulated +
-                         std::chrono::duration<double>(now - previous).count());
+        paused
+            ? 0
+            : std::min(
+                  double(stream ? std::max(stepsPerFrame, 8) : 8) * settings.dt,
+                  accumulated +
+                      std::chrono::duration<double>(now - previous).count());
     previous = now;
     int stepCount =
         !timed && !smoke ? int(accumulated / settings.dt) : stepsPerFrame;
@@ -915,7 +964,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       currentPipeline = "refuel";
       dispatch(2, pixelCount);
     } else if (bay) {
-      currentPipeline = "bay";
+      currentPipeline = stream ? "creek" : "bay";
       for (int substep = 0; substep < stepCount; substep++) {
         settings.simulationSeconds = steps * settings.dt;
         dispatch(1, cellCount);
@@ -928,6 +977,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       measure(0);
       if (breakdown)
         cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
+      if (stream) {
+        settings.offshore = stepCount * settings.dt;
+        dispatch(4, pixelCount);
+        dispatch(3, cellCount * 4);
+      }
       dispatch(2, pixelCount);
     } else {
       if (gateCycle)
@@ -1126,6 +1180,24 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     const auto &s = panel.run.model.state();
     std::cout << panel.run.status() << " at " << s.timeS << " s, "
               << s.pressureKPa << " kPa, " << s.fillPct << "% fill\n";
+  } else if (!window && stream) {
+    auto read = [&](unsigned i) {
+      return static_cast<const float *>(
+          device->mapMemory(*buffers[i].memory, 0, VK_WHOLE_SIZE));
+    };
+    creek::check(read(parity), read(2), read(4 + parity), cellCount,
+                 settings.spacing, steps * settings.dt);
+    for (unsigned i : {parity, 2u, 4 + parity})
+      device->unmapMemory(*buffers[i].memory);
+    auto pixels = reinterpret_cast<const unsigned char *>(read(3));
+    std::ofstream out("creek.ppm", std::ios::binary);
+    out << "P6\n" << width << " " << height << "\n255\n";
+    for (int i = 0; i < pixelCount; i++)
+      for (int channel = 2; channel >= 0; channel--)
+        out.put(pixels[i * 4 + channel]);
+    device->unmapMemory(*buffers[3].memory);
+    if (!out)
+      throw std::runtime_error("Missing creek image");
   } else if (!window && bay) {
     checkBay(*device, *buffers[parity].memory, *buffers[2].memory,
              *buffers[3].memory, settings);
@@ -1198,6 +1270,7 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+             "  F12 --creek    Alpine creek with mobile sediment\n"
              "  F11 --refuel [--case FILE]   LN2 transfer monitor\n"
              "  F5 --waterfall, F6 --turbine, F7 --blast, F8 --drop, F9 "
              "--pipes, F10 --cage. R restarts.\n"
@@ -1212,7 +1285,9 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--refuel")
+    if (arg == "--creek")
+      scene = Scene::Creek;
+    else if (arg == "--refuel")
       scene = Scene::Refuel;
     else if (arg == "--case") {
       if (++i >= argc)
