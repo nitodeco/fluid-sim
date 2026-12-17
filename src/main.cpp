@@ -42,6 +42,7 @@ enum class Scene {
   Drop,
   Pipes,
   Cage,
+  Fill,
   Refuel,
   Creek,
   Meander,
@@ -50,8 +51,8 @@ enum class Scene {
 constexpr bool fallingBody(Scene scene) {
   return scene == Scene::Drop || scene == Scene::Cage;
 }
-constexpr std::array labNames = {"waterfall", "turbine", "blast",
-                                 "drop",      "pipes",   "cage"};
+constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
+                                 "pipes",     "cage",    "fill"};
 constexpr int mistSlots = 32768;
 struct Mechanics {
   uint32_t outlet, gateCrossings, closedLeaks, emissions;
@@ -209,10 +210,11 @@ Particle readParticle(const void *memory, int index, bool packed) {
 
 void check(Device device, DeviceMemory memory, DeviceMemory image,
            DeviceMemory surface, std::string_view mode,
-           const Settings &settings) {
+           const Settings &settings, int expected = -1) {
   const int count = settings.grid[3];
   const void *particles = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
   const bool isOil = mode == "--oil", settled = mode == "--settle";
+  int live = 0;
   int foam = 0, spray = 0;
   float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
@@ -220,6 +222,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
     auto p = readParticle(particles, i, settings.packed());
+    if (settings.scene == Scene::Fill && p.position[0] == 0)
+      continue;
+    ++live;
     for (int axis = 0; axis < 3; axis++) {
       if (!(p.position[axis] >= 1 &&
             p.position[axis] <= settings.grid[axis] - 1 &&
@@ -244,9 +249,14 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     meanY += p.position[1] / count;
   }
   device.unmapMemory(memory);
+  if (expected >= 0 && live != expected)
+    throw std::runtime_error("Particle budget mismatch");
   const auto filled = std::count_if(occupancy.begin(), occupancy.end(),
                                     [](int amount) { return amount > 0; });
-  const double rmsSpeed = std::sqrt(speedSquared / count) * cellMeters;
+  const double rmsSpeed =
+      std::sqrt(speedSquared / std::max(1, live)) * settings.spacing;
+  meanX *= double(count) / std::max(1, live);
+  meanY *= double(count) / std::max(1, live);
   std::cout << "Filled cells " << filled << " RMS speed " << rmsSpeed
             << " m/s\n";
   auto pixels =
@@ -287,9 +297,11 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(image);
   std::cout << "Centroid " << meanX << ", " << meanY << " visible pixels "
             << visible << " foam " << foam << " spray " << spray << "\n";
-  if (!output || visible < 10000 || bright < 1000 || dark < 1000)
+  if (!output || visible < (settings.scene == Scene::Fill ? 200 : 10000) ||
+      bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
-  if (2 * maxSprayRadius * cellMeters > 0.00501f)
+  if (2 * maxSprayRadius * (settings.packed() ? cellMeters : settings.spacing) >
+      0.00501f)
     throw std::runtime_error("Oversized spray");
   if (settings.scene == Scene::Blast && mode == "--benchmark" &&
       peakHeight < 16.f)
@@ -368,11 +380,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           const pontar::Options &options) {
   const bool estuary = scene == Scene::Pontar;
   const bool meander = scene == Scene::Meander || estuary;
-  const bool record =
-      mode == "--tour" || mode == "--timelapse" || mode == "--flood-video";
+  const bool record = mode == "--tour" || mode == "--timelapse" ||
+                      mode == "--flood-video" || mode == "--fill-video";
   const bool stream = scene == Scene::Creek || meander;
   const bool bay = scene == Scene::Bay || stream;
   const bool refuel = scene == Scene::Refuel;
+  const bool fill = scene == Scene::Fill;
   const bool lab = scene >= Scene::Waterfall && !refuel && !stream;
   cryo::Panel panel(transferCase);
   const int experiment = int(scene) - int(Scene::Waterfall);
@@ -380,10 +393,16 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   if (meander && samples == 0)
     samples = 800;
   if (samples == 0)
-    samples = lab ? (fallingBody(scene) || scene == Scene::Blast ? 48 : 80)
+    samples = fill  ? 48
+              : lab ? (fallingBody(scene) || scene == Scene::Blast ? 48 : 80)
               : scene == Scene::Tank ? 100
               : scene == Scene::Dam  ? 120
                                      : 160;
+  if (fill && samples == 8)
+    samples = 16;
+  if (fill && samples > 160)
+    throw std::runtime_error(
+        "Use --fill with --light, default, --fine or --dense");
   const bool dense = samples > 8;
   settings.samplesPerCell = samples;
   settings.raysPerAxis = samples == 8000  ? 80
@@ -467,9 +486,17 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.angle = scene == Scene::Pipes ? -.16f : .26f;
     settings.elevation = scene == Scene::Pipes ? .79f : .36f;
   }
+  if (fill) {
+    settings.grid[0] = 80;
+    settings.grid[1] = 40;
+    settings.grid[2] = 24;
+    settings.spacing = .06f;
+    settings.angle = .48f;
+    settings.elevation = .28f;
+  }
   const int cellCount = settings.cells();
   const int volumeCells =
-      lab      ? std::array{7800, 6400, 21000, 21000, 2600, 21000}[experiment]
+      lab ? std::array{7800, 6400, 21000, 21000, 2600, 21000, 26000}[experiment]
       : valley ? (scene == Scene::Dam ? 7040 : 6264)
                : baseCount / 8;
   const int count = refuel ? 1 : bay ? cellCount : volumeCells * samples;
@@ -481,7 +508,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                        : stream  ? 30 * ((7 * settings.grid[0] + 255) / 256)
                        : bay     ? bayRate
                                  : 120;
-  const int stepsPerFrame = stepRate / 30;
+  const int stepsPerFrame = stepRate / (fill ? 60 : 30);
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown",
              gpuProfile = mode == "--gpu-profile";
@@ -745,6 +772,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
+  int sinceSort = 0;
+  uint32_t steadyStart = 0;
   bool spaceHeld = false, waterHeld = false, waterClock = false;
   auto previous = start;
   double accumulated = 0;
@@ -756,18 +785,19 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto titleStart = start;
   int titleFrames = 0;
   const bool gateCycle = mode == "--gate-cycle";
-  const int frameLimit = estuary && options.steps    ? options.steps
-                         : record                    ? 600
-                         : mode == "--bay-endurance" ? 1800
-                         : mode == "--sample"        ? 3
-                         : profile                   ? 180
-                         : mode == "--settle"        ? 300
-                         : gateCycle                 ? 120
-                                                     : 30;
+  const int frameLimit = fill && (mode == "--settle" || record) ? 3000
+                         : estuary && options.steps             ? options.steps
+                         : record                               ? 600
+                         : mode == "--bay-endurance"            ? 1800
+                         : mode == "--sample"                   ? 3
+                         : profile                              ? 180
+                         : mode == "--settle"                   ? 300
+                         : gateCycle                            ? 120
+                                                                : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * stepsPerFrame) &&
                       (!replay || steps < 10 * stepRate)
-                : steps < (estuary && options.steps
+                : steps < ((fill || estuary) && options.steps
                                ? options.steps
                                : frameLimit * stepsPerFrame)) {
     auto frameStart = std::chrono::steady_clock::now();
@@ -810,9 +840,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         nextScene = Scene::Dam;
       if (glfwGetKey(window, GLFW_KEY_F4) || glfwGetKey(window, GLFW_KEY_B))
         nextScene = Scene::Bay;
-      for (int index = 0; index < int(labNames.size()); ++index)
+      for (int index = 0; index < int(Scene::Fill) - int(Scene::Waterfall);
+           ++index)
         if (glfwGetKey(window, GLFW_KEY_F5 + index))
           nextScene = Scene(int(Scene::Waterfall) + index);
+      if (glfwGetKey(window, GLFW_KEY_G))
+        nextScene = Scene::Fill;
       if (glfwGetKey(window, GLFW_KEY_M))
         nextScene = Scene::Meander;
       if (glfwGetKey(window, GLFW_KEY_F12))
@@ -994,6 +1027,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               labNames[experiment], titleFrames / seconds);
         title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes F10 Cage";
         title += " | F11 Refuel | F12 Creek | M Meander";
+        if (fill)
+          title = std::format("Glass tank | {:.1f} s | {:.0f} FPS | Space "
+                              "pause | R empty tank | Arrows orbit",
+                              steps * settings.dt, titleFrames / seconds);
         if (stream)
           title = std::format("Glacial creek | {:.0f} FPS | Inlet {:.0f}% "
                               "Up/Down | Hold E erosion | +/- zoom | R reset",
@@ -1123,10 +1160,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     if (!timed && !smoke) {
       if (meander && !estuary)
         stepCount = std::min(stepCount, 1);
-      if (settings.packed() && !meander)
+      if (settings.packed() && !meander && !fill)
         stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
     }
+    if (fill && options.steps)
+      stepCount = std::min(stepCount, options.steps - steps);
     if (estuary) {
       if (options.steps)
         stepCount = std::min(stepCount, options.steps - steps);
@@ -1257,7 +1296,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
                             : steps < 2 * stepRate                    ? 0.25f
                                                                       : 1.f;
-      if (stepCount > 0) {
+      // Reuse a sorted pool for six steps. New drops consume a separate
+      // range of empty slots each step until the next sort.
+      if (stepCount > 0 && (!fill || !steps || sinceSort + stepCount > 6)) {
+        sinceSort = 0;
         for (int pass : {10, 11, 12, 14, 15, 13})
           dispatch(pass, pass == 10                 ? cellCount
                          : pass == 14               ? 128
@@ -1288,46 +1330,50 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         dispatch(5, cellCount);
         if (dense)
           dispatch(8, cellCount);
+        if (fill)
+          settings.terrainStride = sinceSort++;
         dispatch(6, count);
-        if (lab)
+        if (lab && !fill)
           dispatch(17, mistSlots);
         steps++;
       }
       settings.simulationSeconds = steps * settings.dt;
-      const bool moving = (valley || lab) && cachedView.scene == scene &&
-                          (settings.angle != cachedView.angle ||
-                           settings.elevation != cachedView.elevation ||
-                           settings.zoom != cachedView.zoom);
-      const bool dynamicSolid = scene == Scene::Turbine || fallingBody(scene);
-      settings.terrainStride = dynamicSolid || (lab && moving) ? 2
-                               : moving                        ? 4
-                                                               : 1;
-      const bool refreshTerrain =
-          dynamicSolid ||
-          ((valley || lab) &&
-           (moving || cachedView.scene != scene ||
-            cachedView.terrainStride != settings.terrainStride));
-      cachedView = settings;
-      measure(0);
-      cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
-      currentPipeline = "render";
-      if (refreshTerrain) {
-        int stride = settings.terrainStride;
-        dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
-                        ((settings.screen[1] + stride - 1) / stride));
-      }
-      for (int pass = 0; pass < 8; pass++) {
-        int items = pass == 1 ? count : pixelCount;
-        if (pass == 0)
-          items = std::max(items, lightTexels);
-        if (pass == 2)
-          items = std::max(items, lightRays);
-        dispatch(pass, items);
-        if (lab && pass == 1)
-          dispatch(9, mistSlots);
-        if (breakdown && (pass == 1 || pass == 5)) {
-          measure(pass == 1 ? 1 : 2);
-          cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+      if (!fill || !options.steps || steps >= options.steps) {
+        const bool moving = (valley || lab) && cachedView.scene == scene &&
+                            (settings.angle != cachedView.angle ||
+                             settings.elevation != cachedView.elevation ||
+                             settings.zoom != cachedView.zoom);
+        const bool dynamicSolid = scene == Scene::Turbine || fallingBody(scene);
+        settings.terrainStride = dynamicSolid || (lab && moving) ? 2
+                                 : moving                        ? 4
+                                                                 : 1;
+        const bool refreshTerrain =
+            dynamicSolid ||
+            ((valley || lab) &&
+             (moving || cachedView.scene != scene ||
+              cachedView.terrainStride != settings.terrainStride));
+        cachedView = settings;
+        measure(0);
+        cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+        currentPipeline = "render";
+        if (refreshTerrain) {
+          int stride = settings.terrainStride;
+          dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
+                          ((settings.screen[1] + stride - 1) / stride));
+        }
+        for (int pass = 0; pass < 8; pass++) {
+          int items = pass == 1 ? count : pixelCount;
+          if (pass == 0)
+            items = std::max(items, lightTexels);
+          if (pass == 2)
+            items = std::max(items, lightRays);
+          dispatch(pass, items);
+          if (lab && !fill && pass == 1)
+            dispatch(9, mistSlots);
+          if (breakdown && (pass == 1 || pass == 5)) {
+            measure(pass == 1 ? 1 : 2);
+            cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+          }
         }
       }
     }
@@ -1376,12 +1422,28 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       std::memcpy(capture.data(), source, bytes);
       if (flood)
         basin::floodCaption(capture.data(), flood->balance(), climate, storm);
-      else if (!estuary)
+      else if (!estuary && !fill)
         basin::caption(capture.data(), river->stats(), terrainSeed);
       bool written = std::fwrite(capture.data(), 1, bytes, stdout) == bytes;
       device->unmapMemory(memory);
       if (!written)
         throw std::runtime_error("Time-lapse stream write failed");
+    }
+    if (!window && fill && steps > 0 && steps % 600 == 0) {
+      queue.waitIdle();
+      auto stats = *static_cast<const Mechanics *>(
+          device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
+      device->unmapMemory(*buffers[10].memory);
+      const auto stored = stats.emissions - stats.outlet;
+      if (steps == 4800)
+        steadyStart = stored;
+      if (steps == 6000 &&
+          std::abs(double(stored) - steadyStart) > 600 * samples)
+        throw std::runtime_error("Tank storage still drifting after overflow");
+      std::cout << steps / 120 << "s stored "
+                << stored * std::pow(double(settings.spacing), 3) / samples
+                << " m3, exited " << stats.outlet << " leaks "
+                << stats.closedLeaks << std::endl;
     }
     if (!window && scene == Scene::Tank && mode == "--settle" && steps == 336) {
       queue.waitIdle();
@@ -1436,6 +1498,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (double duration : cost)
         std::cout << " " << duration / timings.size();
       std::cout << "\n";
+    }
+    if (fill && !options.steps && timings.size() >= 600) {
+      double total = 0;
+      for (auto it = timings.end() - 600; it != timings.end(); ++it)
+        total += *it;
+      std::sort(timings.end() - 600, timings.end());
+      std::cout << "Final 10 seconds " << 600000 / total << " fps, p95 "
+                << timings[timings.size() - 30] << " ms\n";
     }
     std::sort(timings.begin(), timings.end());
     double elapsed =
@@ -1528,6 +1598,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     checkBay(*device, *buffers[parity].memory, *buffers[2].memory,
              *buffers[3].memory, settings);
   } else if (!window) {
+    int expected = -1;
+    bool invalidFlow = false;
     if (valley) {
       auto counters = static_cast<uint32_t *>(
           device->mapMemory(*buffers[10].memory, 0, 16));
@@ -1547,6 +1619,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       auto stats = *static_cast<const Mechanics *>(
           device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
       device->unmapMemory(*buffers[10].memory);
+      if (fill) {
+        expected = int(stats.emissions - stats.outlet);
+        std::cout << "Emitted " << stats.emissions << " exited " << stats.outlet
+                  << " active " << expected << " first discharge s "
+                  << stats.left / 120. << " pipe entries "
+                  << stats.gateCrossings << "\n";
+        if (stats.emissions != unsigned(steps) * 5u * unsigned(samples) ||
+            stats.closedLeaks ||
+            ((mode == "--settle" || record) &&
+             (!stats.outlet || stats.left < 2400)))
+          invalidFlow = true;
+      }
       if (!std::isfinite(stats.angle + stats.omega + stats.speed +
                          stats.height))
         throw std::runtime_error("Invalid rigid body state");
@@ -1570,18 +1654,21 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
               (!stats.lateLeft || !stats.lateRight))))
           throw std::runtime_error("Missing branch flow or drainage");
       }
-      std::cout << "Outlet " << stats.outlet << " branches " << stats.left
-                << " / " << stats.right << " after 8 s " << stats.lateLeft
-                << " / " << stats.lateRight << " mist " << stats.emissions
-                << " contacts " << stats.contacts << " impulses "
-                << stats.impulses << " impacts " << stats.impacts << " rotor "
-                << stats.angle << " rad " << stats.omega << " rad/s body "
-                << stats.height * cellMeters << " m "
-                << stats.speed * cellMeters << " m/s\n";
+      if (!fill)
+        std::cout << "Outlet " << stats.outlet << " branches " << stats.left
+                  << " / " << stats.right << " after 8 s " << stats.lateLeft
+                  << " / " << stats.lateRight << " mist " << stats.emissions
+                  << " contacts " << stats.contacts << " impulses "
+                  << stats.impulses << " impacts " << stats.impacts << " rotor "
+                  << stats.angle << " rad " << stats.omega << " rad/s body "
+                  << stats.height * cellMeters << " m "
+                  << stats.speed * cellMeters << " m/s\n";
     }
-    checkPressure(*device, *buffers[1].memory, cellCount);
     check(*device, *buffers[parity ? 11 : 0].memory, *buffers[3].memory,
-          *buffers[2].memory, mode, settings);
+          *buffers[2].memory, mode, settings, expected);
+    checkPressure(*device, *buffers[1].memory, cellCount);
+    if (invalidFlow)
+      throw std::runtime_error("Invalid fill or drain");
   }
   return nextScene;
 }
@@ -1600,7 +1687,10 @@ int main(int argc, char **argv) try {
     const std::string_view arg = argv[i];
     if (arg == "--help") {
       std::cout
-          << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+          << "fluid [--tank | --fill | --river | --dam | --bay] [--gate "
+             "0..100]\n"
+             "  G --fill  Glass tank with an overhead inlet and overflow pipe. "
+             "--fill-video emits 50 s of 60 fps BGRA.\n"
              "  --pontar [--view 1..8] [--steps N] [--export-state FILE] "
              "[--inlet m3/s] [--seed N] [--tour]\n"
              "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
@@ -1690,7 +1780,9 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("Missing case file");
       transferCase = cryo::readCase(argv[i]);
       scene = Scene::Refuel;
-    } else if (arg == "--waterfall")
+    } else if (arg == "--fill")
+      scene = Scene::Fill;
+    else if (arg == "--waterfall")
       scene = Scene::Waterfall;
     else if (arg == "--turbine")
       scene = Scene::Turbine;
@@ -1753,9 +1845,16 @@ int main(int argc, char **argv) try {
       (scene != Scene::Meander || mode == "--timelapse"))
     throw std::runtime_error(
         "Use --storm with --meander outside timelapse mode");
+  if (scene == Scene::Fill && options.steps) {
+    if (mode == "--fill-video")
+      throw std::runtime_error("Use --fill-video without --steps");
+    mode = "--sample";
+  }
   if (mode == "--tour" && scene != Scene::Pontar)
     throw std::runtime_error("Use --tour with --pontar");
-  if (mode == "--tour" || mode == "--flood-video") {
+  if (mode == "--fill-video" && scene != Scene::Fill)
+    throw std::runtime_error("Use --fill-video with --fill");
+  if (mode == "--tour" || mode == "--flood-video" || mode == "--fill-video") {
     if (mode == "--flood-video" && (scene != Scene::Meander || storm < 0))
       throw std::runtime_error("Use --meander --storm mm/hour --flood-video");
     std::cout.rdbuf(std::cerr.rdbuf());

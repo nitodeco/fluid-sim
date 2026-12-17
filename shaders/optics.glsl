@@ -36,6 +36,14 @@ vec3 floorLight(vec2 point) {
   vec2 centered = point - 0.5 * grid.xz;
   vec2 edge = abs(centered) - 0.5 * grid.xz + 1;
   float border = max(edge.x, edge.y);
+  if (scene == fillScene) {
+    vec2 uv = point - vec2(22.5, 12.);
+    border = max(abs(uv.x) - 21.5, abs(uv.y) - 11.);
+    if (point.x > 46. && point.x < 79. && abs(uv.y) < 10.5) {
+      float ribs = smoothstep(.15, .26, abs(fract(point.x * 1.35) - .5));
+      return mix(vec3(.008, .015, .022), vec3(.13, .185, .21), ribs);
+    }
+  }
   float occlusion = border < 18 ? shadow(point) : 0;
   if (border > 0)
     return deckLight(centered, border, occlusion);
@@ -45,8 +53,9 @@ vec3 floorLight(vec2 point) {
   vec2 meters = abs(centered) * cellMeters;
   float lane = min(max(meters.x - 1.80, meters.y - 0.065),
                    max(abs(meters.x - 1.74) - 0.065, meters.y - 0.39));
-  porcelain *=
-      mix(vec3(0.08, 0.19, 0.33), vec3(1), smoothstep(-0.006, 0.006, lane));
+  if (scene != fillScene)
+    porcelain *=
+        mix(vec3(0.08, 0.19, 0.33), vec3(1), smoothstep(-0.006, 0.006, lane));
   float focus = caustic(point);
   vec3 direct =
       keyRadiance * (1 - occlusion) + vec3(0.74, 0.94, 1.0) * focus * 0.72;
@@ -60,8 +69,9 @@ vec3 environment(vec3 origin, vec3 ray) {
   vec2 point = origin.xz + ray.xz * distanceToFloor;
   vec3 radiance = mix(floorLight(point), vec3(0.012, 0.022, 0.04),
                       smoothstep(42, 180, length(point - 0.5 * grid.xz)));
-  radiance = lifeRing((point - 0.5 * grid.xz) * cellMeters, ray,
-                      distanceToFloor * cellMeters, radiance);
+  if (scene != fillScene)
+    radiance = lifeRing((point - 0.5 * grid.xz) * cellMeters, ray,
+                        distanceToFloor * cellMeters, radiance);
   return mix(radiance, sky(ray), smoothstep(-0.12, 0, ray.y));
 }
 float specularKey(vec3 normal, vec3 view, float roughness) {
@@ -164,6 +174,8 @@ void resolveWall(inout vec3 point, inout vec3 normal, vec3 ray) {
 vec3 attenuate(vec3 source, float path, float lighting) {
   vec3 extinction = absorption > 1 ? vec3(0.11, 0.39, 1.0) * absorption
                                    : vec3(1.63, 0.62, 0.32);
+  if (scene == fillScene)
+    extinction = vec3(.52, .20, .12);
   vec3 scatter =
       absorption > 1 ? vec3(0.18, 0.042, 0.003) : vec3(0.002, 0.045, 0.085);
   return mix(scatter * lighting, source,

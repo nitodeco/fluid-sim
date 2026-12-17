@@ -139,7 +139,7 @@ void transfer(int id, bool scatter) {
   bool exposed = emptyNeighbors > 0 || occupancy < samplesPerCell / 3 + 1;
   bool spray = emptyNeighbors >= 4 && occupancy <= samplesPerCell / 3 + 1;
   vec3 incoming = particle.velocity.xyz;
-  if (spray)
+  if (spray || (scene == fillScene && pos.x >= 54.))
     velocity = incoming - vec3(0, 9.81 * dt / cellMeters, 0);
   float foam = max(0.0, particle.velocity.w - dt * 1.15);
   float speed = length(velocity) * cellMeters;
@@ -190,6 +190,20 @@ void transfer(int id, bool scatter) {
       pos += velocity * (dt / segments);
       if (scene != blast)
         solidContact(start, pos, velocity);
+    }
+    if (scene == fillScene) {
+      if (previous.x < 44. && pos.x >= 44.) {
+        if (bore(pos) > .0)
+          atomicAdd(closedLeaks, 1u);
+        else
+          atomicAdd(crossings, 1u);
+      }
+      if (pos.x > 45.4 && pos.y < 1.6) {
+        if (atomicAdd(outflow, 1u) == 0u)
+          branches.x = uint(round(simulationSeconds / dt)) + 1u;
+        writeParticle(id, Particle(vec4(0), vec4(0)));
+        return;
+      }
     }
     if (scene == pipes && previous.x < 27. && pos.x >= 27.) {
       if (pos.z >= 16.) {
@@ -377,7 +391,9 @@ void main() {
     if (id >= grid.w)
       return;
     identities[id] = uint(id);
-    if (scene >= falls)
+    if (scene == fillScene)
+      writeParticle(id, Particle(vec4(0), vec4(0)));
+    else if (scene >= falls)
       seedExperiment(id, false);
     else if (scene != 0)
       seedValley(id, false);
@@ -405,13 +421,33 @@ void main() {
   }
   if (pass == 1 || pass == 6) {
     bool valid = id < grid.w;
-    if (valid && (pass == 6 || samplesPerCell <= 8))
+    // Sorting puts dormant slots at the front. Each substep consumes a
+    // disjoint slice at the prescribed nozzle volume flux.
+    bool dormant =
+        valid && scene == fillScene && readParticle(id).position.x == 0.;
+    if (dormant && pass == 6) {
+      int batch = 5 * samplesPerCell;
+      int lane = id - terrainStride * batch;
+      if (lane >= 0 && lane < batch) {
+        vec3 r = samplePoint(uint(lane) + 1u +
+                             uint(round(simulationSeconds / dt)) * uint(batch));
+        vec3 start =
+            vec3(7. + 3. * r.x, 33.8 - (12.5 * dt) * r.y, 4. + 16. * r.z);
+        writeParticle(
+            id, Particle(vec4(start, surfaceRadius()), vec4(0, -12.5, 0, 0)));
+        atomicAdd(emissions, 1u);
+        valid = true;
+      } else
+        valid = false;
+    } else if (valid && !dormant && (pass == 6 || samplesPerCell <= 8))
       transfer(id, pass == 1);
     if (samplesPerCell <= 8)
       return;
     // Dense particles gather into the next substep's grid as they move.
     // Reading back the stored particle keeps the packed quantization exact.
     Particle particle = readParticle(min(id, grid.w - 1));
+    if (scene == fillScene && particle.position.x == 0.)
+      valid = false;
     int cell = indexOf(ivec3(particle.position.xyz));
     ivec4 total = ivec4(round(particle.velocity.xyz * momentumScale()), 1);
     if (groupKey(cell, valid, total).leads) {
@@ -427,6 +463,10 @@ void main() {
   ivec3 pos = ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
   if (pass == 0) {
     ivec4 gathered = samplesPerCell > 8 ? accumulators[id] : ivec4(0);
+    // The outlet is open to air. Keep the free jet in optical occupancy
+    // while excluding it from the pressure projection past the lip.
+    if (scene == fillScene && pos.x >= 54)
+      gathered = ivec4(0);
     cells[id].momentum = ivec4(gathered.xyz, 0);
     cells[id].weights = ivec4(0, 0, 0, gathered.w);
     if (samplesPerCell > 8)

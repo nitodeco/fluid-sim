@@ -23,6 +23,20 @@ void seedExperiment(int id, bool inlet) {
   writeParticle(id, Particle(vec4(pos, surfaceRadius()), vec4(speed, 0)));
 }
 void solidContact(vec3 p, inout vec3 pos, inout vec3 velocity) {
+  if (scene == fillScene && pos.x >= 44. && pos.x < 54. && p.x < 54. &&
+      (p.x >= 44. || bore(pos) < -.16)) {
+    vec2 center = vec2(21.8 - .55 * (pos.x - 44.), 12.);
+    vec2 radial = pos.yz - center;
+    if (length(radial) > 5.34) {
+      vec2 axis = normalize(radial);
+      vec3 normal = normalize(vec3(.55 * axis.x, axis));
+      pos.yz = center + 5.34 * axis;
+      velocity -= max(0., dot(velocity, normal)) * normal;
+    }
+    return;
+  }
+  if (scene == fillScene && pos.x < 42. && pos.y < 33.)
+    return;
   if (fallingBody() && (abs(pos.y - body.z) > (scene == cageScene ? 6.3 : 3.) ||
                         abs(pos.x - 36.) > 11.2 || abs(pos.z - 16.) > 11.2))
     return;

@@ -6,6 +6,8 @@ struct Particle {
 
 #include "settings.glsl"
 vec3 cameraEye(vec3 back) {
+  if (scene == 10)
+    return vec3(33, 17, 12) + back * 76.;
   if (scene >= 4)
     return vec3(36, 20, 16) + back * 105.;
   return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) +

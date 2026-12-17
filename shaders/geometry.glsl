@@ -1,5 +1,5 @@
 const int falls = 4, turbine = 5, blast = 6, dropScene = 7, pipes = 8,
-          cageScene = 9;
+          cageScene = 9, fillScene = 10;
 bool fallingBody() { return scene == dropScene || scene == cageScene; }
 const int mistSlots = 32768;
 const vec3 hub = vec3(36, 17, 16);
@@ -65,7 +65,20 @@ float chute(vec3 p) {
              max(max(side - 7., floorY - 1. - p.y),
                  min(p.y - floorY, max(6. - side, p.y - floorY - 6.))));
 }
+float bore(vec3 p) {
+  return length(p.yz - vec2(21.8 - .55 * (p.x - 44.), 12.)) - 5.5;
+}
+float plumbing(vec3 p) {
+  float pipe = max(abs(bore(p) - .55) - .55, abs(p.x - 49.) - 5.);
+  float nozzle = boxDistance(p - vec3(5.5, 35., 12.), vec3(4.5, 1., 8.5));
+  float riser = boxDistance(p - vec3(2., 31., 12.), vec3(.95, 3.8, 7.8));
+  return min(pipe, min(nozzle, riser));
+}
 float geometry(vec3 p) {
+  if (scene == fillScene) {
+    float wall = max(max(abs(p.x - 44.65) - .65, p.y - 28.), -bore(p));
+    return min(wall, plumbing(p));
+  }
   if (scene == falls || scene == turbine) {
     float rock = min(max(p.x - (scene == falls ? 21. : 20.),
                          p.y - (scene == falls ? 34. : 32.)),
@@ -86,6 +99,9 @@ vec3 solidNormal(vec3 p) {
   return length(g) > .0001 ? normalize(g) : vec3(0, 1, 0);
 }
 vec3 boundaryVelocity(vec3 p) {
+  if (scene == fillScene && p.y == 34. && p.x >= 7. && p.x < 10. &&
+      abs(p.z - 12.) < 8.)
+    return vec3(0, -12.5, 0);
   if (scene == turbine && p.x > 21.)
     return body.y * vec3(hub.y - p.y, p.x - hub.x, 0);
   if (fallingBody())

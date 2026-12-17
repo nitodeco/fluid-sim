@@ -225,6 +225,8 @@ void main() {
     barrier();
     bool valid = id < grid.w;
     vec4 particle = readParticle(min(id, grid.w - 1)).position;
+    if (scene == fillScene && particle.x == 0.)
+      valid = false;
     ivec3 cell = ivec3(particle.xyz);
     int occupied = cell.x + grid.x * (cell.y + grid.y * cell.z);
     ivec4 members = ivec4(1, 0, 0, 0);
@@ -357,11 +359,11 @@ void main() {
       vec3 dx = right * z / focal + direction * gradient.x;
       vec3 dy = -up * z / focal + direction * gradient.y;
       vec3 normal = normalize(cross(dy, dx));
-      if (scene == 0)
+      if (scene == 0 || scene == fillScene)
         resolveWall(world, normal, ray);
       float foam = pixels[id].surface.y;
       normal = rippleNormal(world, normal, foam, z * cellMeters / focal);
-      if (scene != 0)
+      if (scene != 0 && scene != fillScene)
         color = streamLight(world, normal, ray, foam);
       else {
         vec3 reflection = reflect(ray, normal);
@@ -374,7 +376,8 @@ void main() {
         color +=
             keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
       }
-      if (fallingBody() || scene == turbine || scene == pipes) {
+      if (fallingBody() || scene == turbine || scene == pipes ||
+          scene == fillScene) {
         vec3 through = refract(ray, normal, 1. / refractiveIndex);
         vec3 shift = through - ray;
         float path = clamp(backdrop.w - z, 0., 20.);
@@ -403,7 +406,11 @@ void main() {
         color = mix(color, foamLight(world, normal, detail), 0.68 * coverage);
       }
     } else
-      color = scene == 0 ? environment(eye, ray) : backdrop.rgb;
+      color = scene == 0 || (scene == fillScene &&
+                             (backdrop.w >= 399. ||
+                              (eye + direction * backdrop.w).y < 1.01))
+                  ? environment(eye, ray)
+                  : backdrop.rgb;
     uint spray = pixels[id].spray;
     if (spray != 0xffffffffu &&
         uintBitsToFloat(spray & 0xffffff00u) < min(z, backdrop.w)) {
@@ -413,6 +420,8 @@ void main() {
     if (scene >= falls)
       color = mix(color, vec3(.85, 1.04, 1.21),
                   1. - exp(-.0014 * float(columns[hazeOffset() + id])));
+    if (scene == fillScene)
+      color = glassTank(eye, direction, min(z, backdrop.w), color);
     shaded[id] = packUnorm4x8(vec4(displayColor(color.bgr), 1));
   } else if (pass == 7) {
     rgba[id] = packUnorm4x8(vec4(antialias(pos), 1));
