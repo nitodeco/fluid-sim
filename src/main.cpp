@@ -195,22 +195,23 @@ void run(GLFWwindow *window, std::string_view mode) {
     if (format.format != Format::eB8G8R8A8Unorm &&
         format.format != Format::eB8G8R8A8Srgb)
       throw std::runtime_error("BGRA surface required");
-    swapchain =
-        device->createSwapchainKHRUnique({{},
-                                          *surface,
-                                          caps.minImageCount,
-                                          format.format,
-                                          format.colorSpace,
-                                          extent,
-                                          1,
-                                          ImageUsageFlagBits::eTransferDst,
-                                          SharingMode::eExclusive,
-                                          0,
-                                          nullptr,
-                                          caps.currentTransform,
-                                          CompositeAlphaFlagBitsKHR::eOpaque,
-                                          PresentModeKHR::eFifo,
-                                          true});
+    swapchain = device->createSwapchainKHRUnique(
+        {{},
+         *surface,
+         std::clamp(3u, caps.minImageCount,
+                    caps.maxImageCount ? caps.maxImageCount : UINT32_MAX),
+         format.format,
+         format.colorSpace,
+         extent,
+         1,
+         ImageUsageFlagBits::eTransferDst,
+         SharingMode::eExclusive,
+         0,
+         nullptr,
+         caps.currentTransform,
+         CompositeAlphaFlagBitsKHR::eOpaque,
+         PresentModeKHR::eFifo,
+         true});
     images = device->getSwapchainImagesKHR(*swapchain);
   }
   int pixelCount = settings.screen[0] * settings.screen[1];
@@ -241,11 +242,16 @@ void run(GLFWwindow *window, std::string_view mode) {
   auto rendering = loadPipeline(*device, *pipelineLayout, "/surface.spv");
   auto commands = device->createCommandPoolUnique(
       {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
-  auto cmd =
-      device
-          ->allocateCommandBuffers({*commands, CommandBufferLevel::ePrimary, 1})
-          .front();
-  auto ready = device->createSemaphoreUnique({});
+  constexpr uint32_t slots = 2;
+  auto frames = device->allocateCommandBuffers(
+      {*commands, CommandBufferLevel::ePrimary, slots});
+  std::array<UniqueSemaphore, slots> acquired;
+  std::array<UniqueFence, slots> fences;
+  for (unsigned i = 0; i < slots; i++) {
+    acquired[i] = device->createSemaphoreUnique({});
+    fences[i] = device->createFenceUnique({FenceCreateFlagBits::eSignaled});
+  }
+  unsigned slot = 0;
   std::vector<UniqueSemaphore> finished;
   for (size_t i = 0; i < images.size(); i++)
     finished.push_back(device->createSemaphoreUnique({}));
@@ -273,8 +279,10 @@ void run(GLFWwindow *window, std::string_view mode) {
       if (spaceDown && !spaceHeld)
         paused = !paused;
       spaceHeld = spaceDown;
-      if (glfwGetKey(window, GLFW_KEY_R))
+      if (glfwGetKey(window, GLFW_KEY_R)) {
+        queue.waitIdle();
         reset(*device, *buffers[0].memory);
+      }
       settings.angle += 0.025f * (glfwGetKey(window, GLFW_KEY_RIGHT) -
                                   glfwGetKey(window, GLFW_KEY_LEFT));
       settings.elevation = std::clamp(
@@ -290,7 +298,21 @@ void run(GLFWwindow *window, std::string_view mode) {
         settings.absorption = 3;
       }
     }
-    cmd.begin(CommandBufferBeginInfo{});
+    auto cmd = frames[slot];
+    auto &ready = acquired[slot];
+    auto fence = *fences[slot];
+    if (device->waitForFences(fence, true, UINT64_MAX) != Result::eSuccess)
+      throw std::runtime_error("Frame wait failed");
+    device->resetFences(fence);
+    cmd.begin(
+        CommandBufferBeginInfo{CommandBufferUsageFlagBits::eOneTimeSubmit});
+    cmd.pipelineBarrier(PipelineStageFlagBits::eTransfer |
+                            PipelineStageFlagBits::eComputeShader,
+                        PipelineStageFlagBits::eComputeShader, {},
+                        MemoryBarrier(AccessFlagBits::eShaderWrite,
+                                      AccessFlagBits::eShaderRead |
+                                          AccessFlagBits::eShaderWrite),
+                        {}, {});
     cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0, set,
                            {});
     auto splitStart = frameStart;
@@ -326,7 +348,7 @@ void run(GLFWwindow *window, std::string_view mode) {
     accumulated =
         paused ? 0
                : std::min(
-                     4.0 * settings.dt,
+                     8.0 * settings.dt,
                      accumulated +
                          std::chrono::duration<double>(now - previous).count());
     previous = now;
@@ -371,8 +393,7 @@ void run(GLFWwindow *window, std::string_view mode) {
           {}, {AccessFlagBits::eTransferWrite}, ImageLayout::eUndefined,
           ImageLayout::eTransferDstOptimal, VK_QUEUE_FAMILY_IGNORED,
           VK_QUEUE_FAMILY_IGNORED, images[index], color);
-      cmd.pipelineBarrier(PipelineStageFlagBits::eTopOfPipe, transfer, {}, {},
-                          {}, barrier);
+      cmd.pipelineBarrier(transfer, transfer, {}, {}, {}, barrier);
       BufferImageCopy region(
           0, 0, 0, {ImageAspectFlagBits::eColor, 0, 0, 1}, {},
           {unsigned(settings.screen[0]), unsigned(settings.screen[1]), 1});
@@ -386,16 +407,18 @@ void run(GLFWwindow *window, std::string_view mode) {
                           {}, {}, barrier);
       cmd.end();
       PipelineStageFlags wait = transfer;
-      queue.submit(SubmitInfo(*ready, wait, cmd, *finished[index]), nullptr);
+      queue.submit(SubmitInfo(*ready, wait, cmd, *finished[index]), fence);
       auto result =
           queue.presentKHR(PresentInfoKHR(*finished[index], *swapchain, index));
       if (result != Result::eSuccess && result != Result::eSuboptimalKHR)
         throw std::runtime_error("Presentation failed");
     } else {
       cmd.end();
-      queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), nullptr);
+      queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), fence);
     }
-    queue.waitIdle();
+    slot = (slot + 1) % slots;
+    if (breakdown)
+      queue.waitIdle();
     if (breakdown)
       cost[3] += std::chrono::duration<double, std::milli>(
                      std::chrono::steady_clock::now() - splitStart)
@@ -405,6 +428,7 @@ void run(GLFWwindow *window, std::string_view mode) {
                             std::chrono::steady_clock::now() - frameStart)
                             .count());
   }
+  queue.waitIdle();
   if (timed && !timings.empty()) {
     if (breakdown) {
       std::cout << "Split submissions (ms incl. synchronization): physics, "
