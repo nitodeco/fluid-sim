@@ -1,0 +1,22 @@
+name: Build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: brew install cmake ninja glfw vulkan-headers vulkan-loader shaderc spirv-tools
+      - name: Configure
+        run: cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build and validate shaders
+        run: cmake --build build/release
+      - name: Check CLI
+        run: ./build/release/fluid --help
