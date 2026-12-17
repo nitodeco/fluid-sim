@@ -22,5 +22,5 @@ jobs:
         run: ./build/release/fluid --help
       - name: Test nitrogen transfer and reproduce ground comparison
         run: |
-          ctest --test-dir build/release --output-on-failure -R '^transfer_(balance|audit|replay|invalid_input)$'
+          ctest --test-dir build/release --output-on-failure -R '^transfer_(balance|audit|replay|load_cells|invalid_input)$'
           python3 tools/cryote.py build/release/refuel

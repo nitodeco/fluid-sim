@@ -43,12 +43,15 @@ static void replay(const std::string &spec, const std::string &path) {
     throw std::runtime_error("Cannot open " + path);
   std::string line;
   size_t count = 0;
-  double prior = -1, absoluteError = 0;
+  double prior = -1, absoluteError = 0, priorMass = 0;
+  bool loadCells = false;
   while (std::getline(input, line)) {
     if (line.ends_with('\r'))
       line.pop_back();
     if (++count == 1) {
-      if (line != "time_s,inlet_kpa,inlet_k,flow_kg_s,receiver_kpa")
+      loadCells = line == "time_s,inlet_kpa,inlet_k,receiver_kg,receiver_kpa";
+      if (!loadCells &&
+          line != "time_s,inlet_kpa,inlet_k,flow_kg_s,receiver_kpa")
         throw std::invalid_argument(
             "Expected time_s,inlet_kpa,inlet_k,flow_kg_s,receiver_kpa");
       std::cout << "time_s,measured_kpa,predicted_kpa,error_kpa,fill_pct,wall_"
@@ -56,14 +59,20 @@ static void replay(const std::string &spec, const std::string &path) {
       continue;
     }
     try {
-      auto [time, pressure, temperature, flow, observed] = parseRow<5>(line);
+      auto [time, pressure, temperature, reading, observed] = parseRow<5>(line);
       if ((count == 2 && time != 0) || time <= prior ||
           time > scenario.config.durationS ||
           pressure < nitrogen(temperature).pressure * .001 ||
-          temperature > 123.5 || pressure > 3000 || flow < 0 || flow > 1000 ||
-          observed <= 0)
+          temperature > 123.5 || pressure > 3000 || reading < 0 ||
+          (!loadCells && reading > 1000) || observed <= 0)
         throw std::invalid_argument(
             "Invalid time, pressure, flow or inlet phase");
+      if (loadCells && count > 2) {
+        if (reading < priorMass)
+          throw std::invalid_argument(
+              "Receiver mass decreased during no-vent fill");
+        run.inlet.measuredKgS = (reading - priorMass) / (time - prior);
+      }
       run.until(time);
       auto &state = run.model.state();
       if (std::abs(time - state.timeS) > 1e-8 ||
@@ -77,7 +86,8 @@ static void replay(const std::string &spec, const std::string &path) {
                 << error << ',' << state.fillPct << ',' << state.wallK << ','
                 << state.transferredKg << ',' << state.massErrorKg << ','
                 << state.energyErrorJ << '\n';
-      run.inlet = {time, pressure, temperature, 100, flow};
+      run.inlet = {time, pressure, temperature, 100, loadCells ? 0 : reading};
+      priorMass = reading;
       prior = time;
     } catch (const std::exception &e) {
       throw std::runtime_error(path + ":" + std::to_string(count) + ": " +
