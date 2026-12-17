@@ -69,7 +69,9 @@ void transfer(int id, bool scatter) {
   if (exposed) {
     float breaking =
         smoothstep(22, 58, speed) * smoothstep(1.5, 9.0, agitation);
-    foam = max(foam, aeration * max(breaking, spray ? 0.65 : 0.0));
+    foam = max(foam,
+               aeration * max(breaking,
+                              spray ? 0.65 * smoothstep(8, 30, speed) : 0.0));
   }
   particles[id].position.w = spray ? 0.265 : (exposed ? 0.57 : 0.0);
   pos += velocity * dt;
@@ -159,7 +161,15 @@ void main() {
           cells[indexOf(next)].velocity[axis] - cells[id].velocity[axis];
       count += float(!wall(next, axis)) + float(!wall(pos, axis));
     }
-    pressure[id].z = divergence - 0.35 * max(0, cells[id].weights.w - 8);
+    bool interior = true;
+    for (int axis = 0; axis < 3; axis++) {
+      interior = interior && fillAt(pos + axes[axis]) > 0 &&
+                 fillAt(pos - axes[axis]) > 0;
+    }
+    int excess = cells[id].weights.w - 8;
+    pressure[id].z =
+        divergence -
+        0.35 * (max(0, excess) + (interior ? 0.45 * min(0, excess) : 0.0));
     pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
     vec3 velocity = cells[id].velocity.xyz;

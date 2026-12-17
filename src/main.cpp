@@ -89,10 +89,13 @@ void reset(Device device, DeviceMemory memory) {
   device.unmapMemory(memory);
 }
 void check(Device device, DeviceMemory memory, DeviceMemory image,
-           DeviceMemory surface, bool isOil) {
+           DeviceMemory surface, std::string_view mode) {
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  const bool isOil = mode == "--oil", settled = mode == "--settle";
   int foam = 0, spray = 0;
+  std::array<int, cellCount> occupancy{};
+  double speedSquared = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
     auto &p = particles[i];
@@ -106,10 +109,21 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
       throw std::runtime_error("Invalid foam");
     foam += p.velocity[3] > 0.1f;
     spray += p.position[3] > 0 && p.position[3] < 0.3f;
+    int cell = int(p.position[0]) +
+               nx * (int(p.position[1]) + ny * int(p.position[2]));
+    occupancy[cell]++;
+    for (int axis = 0; axis < 3; axis++)
+      speedSquared += p.velocity[axis] * p.velocity[axis];
     meanX += p.position[0] / count;
     meanY += p.position[1] / count;
   }
   device.unmapMemory(memory);
+  const auto filled = std::count_if(occupancy.begin(), occupancy.end(),
+                                    [](int amount) { return amount > 0; });
+  const double rmsSpeed =
+      std::sqrt(speedSquared / count) * Settings{}.cellMeters;
+  std::cout << "Filled cells " << filled << " RMS speed " << rmsSpeed
+            << " m/s\n";
   auto pixels =
       static_cast<uint32_t *>(device.mapMemory(surface, 0, VK_WHOLE_SIZE));
   int visible = 0;
@@ -118,7 +132,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(surface);
   auto colors =
       static_cast<unsigned char *>(device.mapMemory(image, 0, VK_WHOLE_SIZE));
-  std::ofstream output(isOil ? "oil.ppm" : "dam-break.ppm", std::ios::binary);
+  std::ofstream output(settled ? "settled.ppm"
+                       : isOil ? "oil.ppm"
+                               : "dam-break.ppm",
+                       std::ios::binary);
   output << "P6\n" << width << " " << height << "\n255\n";
   for (int i = 0; i < width * height; i++)
     for (int channel = 2; channel >= 0; channel--)
@@ -126,9 +143,20 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(image);
   std::cout << "Centroid " << meanX << ", " << meanY << " visible pixels "
             << visible << " foam " << foam << " spray " << spray << "\n";
+  if (!output || visible < 10000)
+    throw std::runtime_error("Missing surface image");
+  if (settled) {
+    constexpr double restVolume = count / 8.0;
+    constexpr double expectedHeight = restVolume / ((nx - 2) * (nz - 2));
+    if (std::abs(meanX - nx * 0.5) > 1 ||
+        std::abs(meanY - (1 + expectedHeight * 0.5)) > 0.35 || rmsSpeed > 0.4 ||
+        filled < restVolume * 0.9 || filled > restVolume * 1.2)
+      throw std::runtime_error("Water failed to settle");
+    return;
+  }
   if (isOil ? foam != 0 : (foam == 0 || spray == 0))
     throw std::runtime_error("Unexpected spray or foam");
-  if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
+  if (meanX < 12 || meanY > 12)
     throw std::runtime_error("Dam break check failed");
 }
 void run(GLFWwindow *window, std::string_view mode) {
@@ -273,7 +301,7 @@ void run(GLFWwindow *window, std::string_view mode) {
   const bool replay = mode == "--realtime";
   auto titleStart = start;
   int titleFrames = 0;
-  const int frameLimit = profile ? 180 : 30;
+  const int frameLimit = profile ? 180 : mode == "--settle" ? 300 : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * 4) &&
                       (!replay || steps < 1200)
@@ -497,12 +525,13 @@ void run(GLFWwindow *window, std::string_view mode) {
   }
   if (!window) {
     check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
-          mode == "--oil");
+          mode);
   }
 }
 int main(int argc, char **argv) try {
   std::string_view mode = argc > 1 ? argv[1] : "";
-  if (mode == "--benchmark" || mode == "--breakdown" || mode == "--oil") {
+  if (mode == "--benchmark" || mode == "--breakdown" || mode == "--oil" ||
+      mode == "--settle") {
     run(nullptr, mode);
     return 0;
   }
