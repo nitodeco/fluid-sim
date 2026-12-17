@@ -76,7 +76,7 @@ int main(int argc, char **argv) try {
                "front_km,external_bulk_m3,export_bulk_m3,balance_error_m3,"
                "reference_normal_depth_m,mean_speed_m_s,net_incision_bulk_m3,"
                "upstream_storage_bulk_m3,cutoffs,flow_m3_s,runoff_m3,signed_"
-               "coastal_transport_m3\n";
+               "coastal_transport_m3,connected_land_km2,connected_front_km\n";
   for (int i = 1; i <= years * basin::stepsPerYear; i++) {
     model.advance(supply, mobile);
     if (i != 1 && i % (50 * basin::stepsPerYear) &&
@@ -88,7 +88,8 @@ int main(int argc, char **argv) try {
               << s.exportM3 << ',' << s.errorM3 << ',' << s.depth << ','
               << s.velocity << ',' << s.incisionM3 << ',' << s.upstreamStorageM3
               << ',' << s.cutoffs << ',' << s.flowM3S << ',' << s.runoffM3
-              << ',' << s.coastalTransportM3 << std::endl;
+              << ',' << s.coastalTransportM3 << ',' << s.connectedLandKm2 << ','
+              << s.connectedFrontKm << std::endl;
     if (!(std::abs(s.errorM3) < .01 && s.sinuosity >= .9999 && s.depth > 0 &&
           std::abs(s.velocity * s.depth * 200 - s.flowM3S) < 1e-6))
       throw std::runtime_error("Invalid hydraulic or sediment balance");

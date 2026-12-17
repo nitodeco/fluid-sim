@@ -68,15 +68,35 @@ python3 tools/basin_sensitivity.py build/release --years 100
 
 The sensitivity check repeats the same forcing with a half-year step, an eighth-year step, 25 m terrain cells and 256 sediment parcels, changing one setting per run. It keeps the channel centerline sampling near 100 m. Changing the grid or timestep also changes the sampled parcel paths. Repeat with other seeds before drawing conclusions.
 
-For seed 17 at year 100, the cumulative mean bank motion was 50.33 m at half-year steps, 38.84 m at quarter-year steps and 38.82 m at eighth-year steps. At quarter-year steps, refining the terrain from 50 m to 25 m changed bank motion to 36.57 m and new land from 4.90 to 4.85 km². These short runs test numerical sensitivity. They do not establish convergence over millennia.
+For seed 17 at year 100, the cumulative mean bank motion was 50.33 m at half-year steps, 38.84 m at quarter-year steps and 38.82 m at eighth-year steps. At quarter-year steps, refining the terrain from 50 m to 25 m changed bank motion to 36.57 m and new land from 4.695 to 4.602 km². These short runs test numerical sensitivity. They do not establish convergence over millennia.
+
+### Rain, tides and coastal flow
+
+All forcing defaults to zero. This example uses a synthetic climate and saves the evolved bed for repeatable flood experiments.
+
+```sh
+./build/release/basin --years 3000 --rain 950 --current 0.45 --tide 0.8 --map survey.csv > history.csv
+inlet=$(tail -n 1 history.csv | cut -d, -f14)
+./build/release/fluid --meander --survey survey.csv --inlet "$inlet" --storm 36 --current 0.45 --tide 0.8
+./build/release/flood_compare survey.csv 600 36 "$inlet" 0.45 0.8 > impact.csv
+```
+
+- **Annual rainfall** (`--rain`, mm/year) adds seasonal runoff from a separate 1,000 km² catchment. A fixed 35% becomes runoff. A sinusoidal seasonal factor with amplitude 0.7 distributes the annual total across quarters. Discharge includes this volume during the active 9% of each period.
+- **Alongshore current** (`--current`, signed m/s toward increasing east coordinate) deflects submerged sediment paths. Above the entrainment threshold it also moves previously deposited sand. Signed coastal transport sums transfers across all cell faces, so a grain crossing multiple faces counts repeatedly. Export counts only loss across the domain boundary.
+- **Tide** (`--tide`, amplitude in metres) samples a sinusoidal range across sediment paths and eight phases for coastal bedload. Storm mode instead applies a 12.4206-hour sinusoid at open marine boundaries.
+- **Storm** (`--storm`, net mm/h after losses) applies uniform rain directly to the inland grid. Press **F** during morphology to start an independent flood on the current bed with zero local rain. Press **F** again to discard that event and resume bed evolution. A loaded survey supports events only. Hold **V** to see speed from dark blue at rest through teal at 1.5 m/s to gold at 3 m/s or more.
+
+Storm mode solves two-dimensional shallow-water flow using [hydrostatic reconstruction](https://perso.math.u-pem.fr/bouchut.francois/publications/hydroproj.pdf), local Lax–Friedrichs fluxes, adaptive timesteps and semi-implicit Manning drag. It starts with inland water at rest, the sea at mean level and a prescribed marine current. A source at the upstream boundary adds water without prescribed momentum. The first minutes include adjustment to these initial conditions. The bed stays fixed throughout the event.
+
+`flood_compare` runs the same initial survey and marine boundaries twice, with and without local rain. Arguments are survey, seconds, rain rate, inlet discharge, current and tide amplitude. The CSV measures the depth difference at each cell before reporting its maximum and the area exceeding a 10 mm increase. For a velocity survey, use `basin --years 100 --event 600 --storm 36 --map flood.csv`. To record speed, add `--flood-video` to the viewer command and pipe the 600 raw 1280×800 BGRA frames to a video encoder at 30 fps. Each frame advances one simulated second.
 
 ### Interpreting the river model
 
 - A least-cost path across the seeded terrain initializes one channel. The inlet and mouth stay fixed. A [curvature model with upstream memory](https://agupubs.onlinelibrary.wiley.com/doi/abs/10.1029/WR020i011p01659) moves the banks and nearby bends can cut through. The migration rate and resistance are empirical. The model assumes a 250 m wide trapezoid and a reach-average Manning flow of 1,150 m³/s at roughness 0.031. The reported normal depth describes this reference section.
 - The model applies a Meyer-Peter–Müller bedload estimate for 1.8 mm sand during 9% of each year. Supply defaults to 47,000 m³ of solids per year. Bulk volumes include 38% pore space. Incoming sediment above transport capacity waits upstream. Channel incision, bank fill, offshore deposits, upstream storage and export enter the balance.
-- The delta uses 64 stochastic paths per step with directional persistence and estimated water-surface gradients. Paths share the available mobile bed and transport capacity. Deposition space is bounded using a flood head of one reference depth above sea level, reduced along each path by estimated friction. This approximation omits tides, waves and a coupled backwater solution. Delta growth cannot shift the upstream mouth.
-- Sinuosity is centerline length divided by endpoint distance. New land counts initially submerged cells raised above mean sea level, including cells flooded during discharge. The front is their farthest downstream extent. The survey uses incision below initial terrain as an inland depth estimate and normal flow or marine inundation offshore. Its activity index is a cross-channel weight inland and a smoothed parcel visitation fraction offshore.
-- The GPU tracers sample reference flow within the channel. Increasing their count changes visualization only. The model resolves neither transient floodplain inundation nor three-dimensional turbulence. Its results support numerical experiments. Predicting a particular river would require measurements, calibration and independent validation.
+- The delta uses 64 stochastic paths per step with directional persistence and estimated water-surface gradients. Paths share the available mobile bed and transport capacity. Deposition space is bounded using a flood head of one reference depth above sea level, reduced along each path by estimated friction. Paths cross cell faces at continuous angles but always progress seaward. Waves and coupled backwater are omitted. Delta growth cannot shift the upstream mouth.
+- Sinuosity is centerline length divided by endpoint distance. New land counts initially submerged cells raised above mean sea level, including cells flooded during discharge. The front includes offshore bars. The connected front follows only newly exposed cells sharing edges back to the original coastline. The survey uses incision below initial terrain as an inland depth estimate and normal flow or marine inundation offshore. Its activity index is a cross-channel weight inland and a smoothed parcel visitation fraction offshore.
+- The GPU tracers sample reference flow within the channel. Increasing their count changes visualization only. The long-term model omits transient inundation. Both river models omit three-dimensional turbulence. Its results support numerical experiments. Predicting a particular river would require measurements, calibration and independent validation.
 
 ## Liquid nitrogen transfer
 

@@ -477,6 +477,29 @@ Stats Basin::stats() const {
       front = std::max(front, (i / width - coast + 1) * spacing);
     }
   }
+  // Separate shore-connected accretion from offshore bars and islands.
+  std::vector<unsigned char> seen(count - width * coast);
+  std::vector<int> connected;
+  double attachedFront = 0;
+  auto visit = [&](int i) {
+    if (i < width * coast || i >= count || seen[i - width * coast] ||
+        bed[i] <= 0 || initial[i] > 0)
+      return;
+    seen[i - width * coast] = 1;
+    connected.push_back(i);
+    attachedFront = std::max(attachedFront, (i / width - coast + 1) * spacing);
+  };
+  for (int x = 0; x < width; x++)
+    visit(width * coast + x);
+  for (size_t k = 0; k < connected.size(); k++) {
+    int i = connected[k];
+    if (i % width)
+      visit(i - 1);
+    if (i % width < width - 1)
+      visit(i + 1);
+    visit(i - width);
+    visit(i + width);
+  }
   double eroded = 0;
   for (int i = 0; i < coast * width; i++)
     eroded += (initial[i] - bed[i]) * area;
@@ -497,6 +520,8 @@ Stats Basin::stats() const {
           cutoffs,
           discharge,
           runoff,
-          littoral};
+          littoral,
+          connected.size() * area / 1.e6,
+          attachedFront / 1000.};
 }
 } // namespace basin

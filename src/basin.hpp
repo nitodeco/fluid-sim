@@ -36,7 +36,8 @@ struct Stats {
   double year, sinuosity, migration, landKm2, frontKm, sedimentM3, exportM3,
       errorM3, depth, velocity, incisionM3, upstreamStorageM3;
   int cutoffs;
-  double flowM3S, runoffM3, coastalTransportM3;
+  double flowM3S, runoffM3, coastalTransportM3, connectedLandKm2,
+      connectedFrontKm;
 };
 class Basin {
   std::vector<double> initial, bed, deposit, visits, scar, diffusion, capacity,

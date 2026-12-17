@@ -108,6 +108,11 @@ int main() try {
           "Bank motion");
   require(result.landKm2 > 0 && result.incisionM3 > 0,
           "No deposition or incision");
+  require(result.connectedLandKm2 > 0 &&
+              result.connectedLandKm2 <= result.landKm2 &&
+              result.connectedFrontKm > 0 &&
+              result.connectedFrontKm <= result.frontKm,
+          "Connected land measurement");
   double mass = 0;
   for (const auto &cell : evolving.map()) {
     require(std::isfinite(cell.elevation) && cell.depth >= 0 &&
