@@ -8,7 +8,7 @@ target_compile_features(fluid PRIVATE cxx_std_23)
 target_link_libraries(fluid PRIVATE Vulkan::Vulkan glfw)
 target_compile_options(fluid PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(fluid PRIVATE SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-foreach(shader simulation surface)
+foreach(shader simulation surface pressure)
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${shader}.spv")
   add_custom_command(OUTPUT "${output}"
     COMMAND Vulkan::glslc --target-env=vulkan1.2 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.comp" -o "${output}"

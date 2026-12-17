@@ -5,9 +5,9 @@ struct Cell {
   ivec4 weights;
   vec4 initial;
   vec4 velocity;
-  vec4 pressure;
 };
 layout(std430, binding = 1) buffer Cells { Cell cells[]; };
+layout(std430, binding = 4) buffer Projection { vec4 pressure[]; };
 const ivec3 axes[3] = ivec3[](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
 int indexOf(ivec3 pos) {
   pos = clamp(pos, ivec3(0), grid.xyz - 1);
@@ -68,7 +68,7 @@ void main() {
   if (pass == 0) {
     cells[id].momentum = ivec4(0);
     cells[id].weights = ivec4(0);
-    cells[id].pressure = vec4(0);
+    pressure[id] = vec4(0);
   } else if (pass == 2) {
     vec3 initial = vec3(cells[id].momentum.xyz) /
                    max(vec3(cells[id].weights.xyz), vec3(1));
@@ -86,17 +86,8 @@ void main() {
           cells[indexOf(next)].velocity[axis] - cells[id].velocity[axis];
       count += float(!wall(next, axis)) + float(!wall(pos, axis));
     }
-    cells[id].pressure.z = divergence - 0.35 * max(0, cells[id].weights.w - 8);
-    cells[id].pressure.w = count;
-  } else if ((pass == 4 || pass == 7) && liquid(id)) {
-    int source = int(pass == 7);
-    float sum = 0;
-    for (int axis = 0; axis < 3; axis++) {
-      sum += cells[indexOf(pos + axes[axis])].pressure[source] +
-             cells[indexOf(pos - axes[axis])].pressure[source];
-    }
-    cells[id].pressure[1 - source] =
-        (sum - cells[id].pressure.z) / cells[id].pressure.w;
+    pressure[id].z = divergence - 0.35 * max(0, cells[id].weights.w - 8);
+    pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
     vec3 velocity = cells[id].velocity.xyz;
     vec3 diffusion = vec3(0);
@@ -105,7 +96,7 @@ void main() {
       int upper = indexOf(pos + axes[axis]);
       diffusion += cells[lower].initial.xyz + cells[upper].initial.xyz -
                    2 * cells[id].initial.xyz;
-      velocity[axis] -= cells[id].pressure.x - cells[lower].pressure.x;
+      velocity[axis] -= pressure[id].x - pressure[lower].x;
     }
     velocity += viscosity * diffusion;
     for (int axis = 0; axis < 3; axis++)

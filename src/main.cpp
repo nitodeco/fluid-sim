@@ -196,9 +196,10 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
   }
   int pixelCount = settings.screen[0] * settings.screen[1];
   std::array buffers = {allocate(*device, gpu, count * sizeof(Particle)),
-                        allocate(*device, gpu, cellCount * 80),
+                        allocate(*device, gpu, cellCount * 64),
                         allocate(*device, gpu, pixelCount * 16),
-                        allocate(*device, gpu, pixelCount * 4)};
+                        allocate(*device, gpu, pixelCount * 4),
+                        allocate(*device, gpu, cellCount * 16)};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;
@@ -217,6 +218,7 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
         WriteDescriptorSet(set, i, 0, 1, type, nullptr, &info), {});
   }
   auto simulation = loadPipeline(*device, *pipelineLayout, "/simulation.spv");
+  auto pressure = loadPipeline(*device, *pipelineLayout, "/pressure.spv");
   auto rendering = loadPipeline(*device, *pipelineLayout, "/surface.spv");
   auto commands = device->createCommandPoolUnique(
       {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
@@ -299,10 +301,12 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
       dispatch(1, count);
       dispatch(2, cellCount);
       dispatch(3, cellCount);
-      for (int i = 0; i < 16; i++) {
-        dispatch(4, cellCount);
-        dispatch(7, cellCount);
+      cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
+      for (int i = 0; i < 8; i++) {
+        dispatch(0, cellCount / 2);
+        dispatch(1, cellCount / 2);
       }
+      cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
       dispatch(5, cellCount);
       dispatch(6, count);
       steps++;
