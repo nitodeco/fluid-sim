@@ -262,6 +262,10 @@ void main() {
     }
     return;
   }
+  if (pass == 0 && id < grid.x * grid.z * texelsPerAxis * texelsPerAxis)
+    flux[id] = 0;
+  if (pass == 2)
+    traceLight(id);
   if (id >= screen.x * screen.y)
     return;
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
@@ -270,17 +274,14 @@ void main() {
       occupancy[id] = 0;
     if (id < grid.x * grid.z)
       heights[id] = 0;
-    if (id < grid.x * grid.z * texelsPerAxis * texelsPerAxis)
-      flux[id] = 0;
+
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
       columns[id] = 0;
   } else if (pass == 2 || pass == 4) {
-    if (pass == 2) {
+    if (pass == 2)
       smoothDensity(id);
-      traceLight(id);
-    }
     pixels[id].horizontal = filterDepth(pos, false);
   } else if (pass == 3 || pass == 5)
     pixels[id].surface = filterDepth(pos, true);

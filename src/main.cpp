@@ -40,6 +40,7 @@ struct Settings {
   Scene scene = Scene::Tank;
   float gateOpen = 0;
   int terrainStride = 1;
+  int raysPerAxis = 8, texelsPerAxis = 4;
   bool packed() const { return samplesPerCell > 80; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
@@ -261,6 +262,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   Settings settings;
   const bool dense = samples > 8;
   settings.samplesPerCell = samples;
+  settings.raysPerAxis = samples == 8000  ? 80
+                         : samples == 800 ? 26
+                         : samples == 160 ? 12
+                                          : 8;
+  settings.texelsPerAxis = std::min(settings.raysPerAxis / 2, 16);
   settings.scene = scene;
   settings.gateOpen = gate;
   const bool valley = scene != Scene::Tank;
@@ -374,6 +380,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       unsigned(count + 127) / 128 > limits.maxComputeWorkGroupCount[0])
     throw std::runtime_error(
         "Density exceeds GPU limits. Select a smaller preset.");
+  const int bedCells = settings.grid[0] * settings.grid[2];
+  const int lightTexels =
+      bedCells * settings.texelsPerAxis * settings.texelsPerAxis;
+  const int lightRays = bedCells * settings.raysPerAxis * settings.raysPerAxis;
   std::array buffers = {
       allocate(*device, gpu, particleBytes),
       allocate(*device, gpu, cellCount * sizeof(GridCell)),
@@ -385,8 +395,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                    (settings.grid[2] + settings.grid[1]) * sizeof(uint32_t)),
       allocate(*device, gpu,
                settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
-      allocate(*device, gpu,
-               settings.grid[0] * settings.grid[2] * 4 * 4 * sizeof(uint32_t)),
+      allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
       allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
       allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
       allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0))};
@@ -659,7 +668,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                       ((settings.screen[1] + stride - 1) / stride));
     }
     for (int pass = 0; pass < 8; pass++) {
-      dispatch(pass, pass == 1 ? count : pixelCount);
+      int items = pass == 1 ? count : pixelCount;
+      if (pass == 0)
+        items = std::max(items, lightTexels);
+      if (pass == 2)
+        items = std::max(items, lightRays);
+      dispatch(pass, items);
       if (breakdown && (pass == 1 || pass == 5)) {
         measure(pass == 1 ? 1 : 2);
         cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);

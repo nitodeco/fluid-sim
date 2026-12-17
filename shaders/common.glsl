@@ -21,6 +21,7 @@ layout(push_constant) uniform Settings {
   int scene;
   float gateOpen;
   int terrainStride;
+  int raysPerAxis, texelsPerAxis;
 };
 
 mat3 cameraBasis() {

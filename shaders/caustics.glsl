@@ -1,7 +1,6 @@
 layout(std430, binding = 6) buffer Heights { uint heights[]; };
 layout(std430, binding = 7) buffer Irradiance { uint flux[]; };
-const int raysPerAxis = 8;
-const int texelsPerAxis = 4;
+
 float heightAt(ivec2 cell) {
   cell = clamp(cell, ivec2(1), grid.xz - 2);
   return uintBitsToFloat(heights[cell.x + grid.x * cell.y]);
@@ -28,13 +27,28 @@ void traceLight(int id) {
     return;
   vec2 fraction = fract(source - 0.5);
   ivec2 base = ivec2(floor(source - 0.5));
+  float surface =
+      mix(mix(heightAt(base), heightAt(base + ivec2(1, 0)), fraction.x),
+          mix(heightAt(base + ivec2(0, 1)), heightAt(base + ivec2(1, 1)),
+              fraction.x),
+          fraction.y);
+  depth += clamp(surface - heightAt(cell), -0.8, 0.8);
+  if (depth <= 0)
+    return;
   vec2 slope =
       mix(mix(gradientAt(base), gradientAt(base + ivec2(1, 0)), fraction.x),
           mix(gradientAt(base + ivec2(0, 1)), gradientAt(base + ivec2(1, 1)),
               fraction.x),
           fraction.y);
   vec3 normal = normalize(vec3(-slope.x, 1, -slope.y));
-  vec3 ray = refract(-normalize(light), normal, 1 / refractiveIndex);
+  vec3 incident = light;
+  if (raysPerAxis > 8) {
+    vec2 sampleOffset = fract(vec2(id % size.x, id / size.x) *
+                              mat2(0.75488, 0.56984, 0.43849, 0.87111)) -
+                        0.5;
+    incident.xz += sampleOffset * 0.012;
+  }
+  vec3 ray = refract(-normalize(incident), normal, 1 / refractiveIndex);
   if (ray.y >= -0.1)
     return;
   vec2 landing = (source - ray.xz * depth / ray.y) * texelsPerAxis - 0.5;
