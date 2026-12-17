@@ -43,13 +43,15 @@ void port(const Relief &field, float x, float z, float &bed, uint32_t &color,
           float light) {
   float east = x - 1600, south = z - 1140;
   float radius = std::hypot(east, south);
+  float cobbles = field.noise(x, z, 13);
+  float cut = field.noise(x, z, 73);
   float angle = std::atan2(south, east);
   float wall = 350 + 21 * std::sin(5 * angle) + 12 * std::cos(9 * angle);
   float hill = 30 * smooth(240, 35, std::hypot(east - 85, south + 80));
   float plaza = 4 + hill + .022f * (380 - radius);
   bed = std::lerp(bed, plaza, smooth(450, 380, radius));
   if (radius < 380) {
-    color = pigment(169, 151, 124, light);
+    color = pigment(134, 118, 96, light + .14f * cobbles);
     float gate = std::abs(std::sin(3 * angle));
     if (std::abs(radius - wall) < 5 && gate > .065f) {
       bed += 14;
@@ -63,22 +65,44 @@ void port(const Relief &field, float x, float z, float &bed, uint32_t &color,
       bed = 4 + .022f * (380 - ring) + 31 - tower;
       color = pigment(78, 79, 86, light);
     }
-    if (radius > wall - 18 || radius < 46 || gate * radius < 14)
+    if (radius > wall - 18 || radius < 34 || gate * radius < 14)
       return;
     float rotation = std::round(angle / .78539816f) * .78539816f;
-    float along = std::cos(rotation) * east + std::sin(rotation) * south;
-    float across = std::cos(rotation) * south - std::sin(rotation) * east + 500;
-    int row = int(along / 37), lot = int(across / 23);
-    float variation = field.hash(row, lot);
-    float a = std::abs(along - row * 37 - 18),
-          b = std::abs(across - lot * 23 - 11);
-    if (a < 13 + 2 * variation && b < 8 && variation > -.9f) {
-      bed += 10 + variation * 5 + (8 - b) * .9f;
-      if (hill > 26 && a < 9 && b < 6)
-        bed += 22;
-      color = variation < -.45f
-                  ? pigment(77, 81, 89, light)
-                  : pigment(158, 72, 48, light + .16f * variation);
+    float along =
+        std::cos(rotation) * east + std::sin(rotation) * south + 11 * cut;
+    float across = std::cos(rotation) * south - std::sin(rotation) * east +
+                   500 + 8 * field.noise(x, z, 106);
+    int district = int(rotation * 10);
+    int row = int(along / 32);
+    across += field.hash(row, district) * 11;
+    int lot = int(across / 20);
+    float variation = field.hash(row + district, lot),
+          style = field.hash(lot, row - district);
+    float a = std::abs(along - row * 32 - 16 - 2 * style),
+          b = std::abs(across - lot * 20 - 10);
+    float halfWidth = 6.9f + style;
+    if (hill > 24) {
+      float keep = std::max(std::abs(east - 85), std::abs(south + 80));
+      if (keep < 55) {
+        if (keep > 44 || keep < 23)
+          bed += keep < 23 ? 37 : 16;
+        float spire =
+            std::hypot(std::abs(east - 85) - 49, std::abs(south + 80) - 49);
+        if (spire < 11)
+          bed = plaza + 51 - 1.6f * spire;
+        color = spire < 11 || keep < 23 ? pigment(58, 65, 75, light)
+                                        : pigment(156, 146, 127, light);
+      }
+      return;
+    }
+    if (a < 11 + variation * 3 && b < halfWidth && variation > -.78f) {
+      bed += 8 + variation * 5 + (halfWidth - b) * .93f;
+      if (style > .91f && variation > .46f)
+        bed += 18 - 1.2f * b;
+      color = style < -.34f
+                  ? pigment(69, 72, 78, light)
+                  : pigment(119 + 22 * variation, 64 + 15 * style,
+                            45 + 12 * style, light + .16f * variation);
     }
   } else if (south > 335 && south < 496 && std::abs(east) < 207) {
     if (south < 404 || (std::abs(std::remainder(east, 58.f)) < 7 &&
@@ -93,13 +117,13 @@ void port(const Relief &field, float x, float z, float &bed, uint32_t &color,
 Terrain::Terrain(unsigned seed, double discharge)
     : cells(count), rgb(count), inputs(count) {
   Relief field{seed};
-  views = {View{1620, 1410, -.8f, .55f, 4.9f},
-           View{2560, 1600, 0, 1.45f, .86f},
+  views = {View{1630, 1460, -.96f, .48f, 3.85f},
+           View{2560, 1600, 0, 1.45f, .95f},
            View{1570, 1490, -.33f, .34f, 10},
            View{1180, 1760, -1.37f, .47f, 4},
            View{3000, field.channel(3000), 1.25f, .53f, 3.8f},
            View{3930, field.channel(3930), -.9f, .62f, 5},
-           View{1800, 2010, .25f, .88f, 5.2f},
+           View{1800, 1930, .25f, .88f, 5.2f},
            View{1700, 1110, .8f, .51f, 8}};
   for (int column = 0; column < nx; column++) {
     float x = (column + .5f) * dx, center = field.channel(x);
@@ -108,6 +132,8 @@ Terrain::Terrain(unsigned seed, double discharge)
         (125 + 35 * field.noise(x, 320, 405) + 225 * smooth(2500, 950, x)) *
         std::hypot(1.f, slope);
     float stage = .000065f * std::max(0.f, x - 1150);
+    float fork = smooth(670, 1400, x) * smooth(2820, 2110, x);
+    float distributary = 1700 + fork * (480 + 155 * field.noise(x, 150, 355));
     double conveyance = 0;
     for (int row = 0; row < nz; row++) {
       int index = row * nx + column;
@@ -118,15 +144,21 @@ Terrain::Terrain(unsigned seed, double discharge)
       float shore = x - 730 - 320 * large - 130 * texture;
       float sea = -13 + 16 * smooth(-610, 110, shore) + texture;
       float ridge = smooth(165, 1030, -offset);
-      float land = 1.6f + 1.85f * large + 1.1f * texture +
-                   ridge * (65 + 48 * large + 16 * texture) +
-                   smooth(460, 1180, offset) * (5 + 4 * large);
+      float land =
+          1.6f + 1.85f * large + 1.1f * texture +
+          ridge * (65 + 48 * large + 16 * medium + 3 * fine + .55f * grit) +
+          smooth(460, 1180, offset) * (5 + 4 * large);
       float distance = std::abs(offset + 17 * texture) / width;
       float bed = std::lerp(-4.9f + .65f * texture, land,
                             smooth(.29f, 1.19f, distance));
       float shoal = smooth(2820, 1900, x) * smooth(690, 1100, x);
       float bar = field.noise(x, z * 2.7f, 212) + .41f * texture;
       bed += shoal * 8 * smooth(.06f, .87f, bar) * smooth(.12f, .4f, distance);
+      float branch = std::abs(z - distributary + 21 * texture);
+      if (x < 2840 && branch < 150)
+        bed = std::min(bed, -2.35f + .48f * texture +
+                                5 * smooth(22, 98 + 23 * medium, branch) +
+                                10 * smooth(2720, 2840, x));
       bed = std::min(bed + stage, sea + ridge * 85 * smooth(-50, 420, shore) +
                                       smooth(100, 480, shore) * 135);
       float light = 1 + .14f * medium + .13f * fine + .09f * grit +
@@ -143,7 +175,7 @@ Terrain::Terrain(unsigned seed, double discharge)
       rgb[index] = color;
       bool marine = shore < 0 && bed < 0;
       inputs[index] = {0, float(marine)};
-      initial += depth * double(dx * dx);
+
       if (!marine)
         inlandArea += dx * dx;
       if (distance < 1 && depth > 0) {
@@ -163,6 +195,40 @@ Terrain::Terrain(unsigned seed, double discharge)
         inflow += inputs[index].q;
       }
     }
+  }
+  // Start only the connected estuary at river stage. Closed depressions fill
+  // subsequently through overtopping or rain.
+  std::vector<unsigned char> connected(count);
+  std::vector<int> frontier;
+  auto visit = [&](int index) {
+    if (!connected[index] && cells[index].h > 0) {
+      connected[index] = 1;
+      frontier.push_back(index);
+    }
+  };
+  for (int row = 0; row < nz; ++row)
+    visit(row * nx);
+  for (size_t next = 0; next < frontier.size(); ++next) {
+    int index = frontier[next];
+    if (index >= nx)
+      visit(index - nx);
+    if (index < count - nx)
+      visit(index + nx);
+    if (index % nx)
+      visit(index - 1);
+    if (index % nx != nx - 1)
+      visit(index + 1);
+  }
+  for (int i = 0; i < count; i++) {
+    auto &cell = cells[i];
+    if (!connected[i]) {
+      if (inputs[i].q > 0)
+        throw std::runtime_error("Disconnected inlet");
+      cell.h = cell.u = cell.v = 0;
+      inlandArea += inputs[i].marine * dx * dx;
+      inputs[i].marine = 0;
+    }
+    initial += double(cell.h) * dx * dx;
   }
 }
 } // namespace pontar

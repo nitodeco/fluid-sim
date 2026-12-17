@@ -42,6 +42,7 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | F10 | `--cage` | Watch water pass through an open frame as it sinks. |
 | F11 | `--refuel` | [Monitor a liquid nitrogen transfer](#liquid-nitrogen-transfer) or load a schedule with `--case FILE`. |
 | F12 | `--creek` | Inspect shallow flow and sediment in a 16 × 64 m channel with a fixed rocky backdrop. |
+| | `--pontar` | [Explore a tidal river and fortified port](#pontar-estuary). |
 | M | `--meander` | [Explore the floodplain and delta](#river-evolution) over thousands of years. |
 
 | Control | Action |
@@ -53,6 +54,21 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | `[` / `]` | Lower / raise the dam gate |
 | `C` / `O` | Close / open the dam gate |
 | `I`, `J`, `K`, `L` | Pan in the bay |
+
+## Pontar estuary
+
+Run `./build/release/fluid --pontar` for an original interpretation of the Pontar between Velen and Novigrad. The 5.12 × 3.2 km terrain is generated locally. It contains no game assets. Use **1–8** to change viewpoints, **I J K L** to pan and **V** to inspect speed. View 2 covers the estuary.
+
+```sh
+./build/release/fluid --pontar --inlet 320 --storm 36 --current 0.4 --tide 0.8
+./build/release/fluid --pontar --view 2 --steps 600 --export-state pontar.bin
+```
+
+The GPU solves depth-averaged shallow water on 2 m cells at 60 steps per simulated second. The eastern inlet supplies 240 m³/s by default (range 0–1200). The open sea accepts a signed southward current in m/s and a 12.4206-hour tide with amplitude in metres. Storm intensity is net inland rainfall in mm/h. All three default to zero. Change `--seed` to vary the landscape.
+
+The starting water level slopes inland. The initial velocity estimate distributes discharge by depth and tapers toward the sea. Allow the flow to adjust before interpreting results. The channels, quays and buildings are fixed terrain. Use `--meander` for evolving banks and sediment transport. Ripples, foam and the coastal water colour transition are shading effects.
+
+`--steps` renders the final state to `pontar.ppm` and checks stability and water balance. The optional binary export contains 1600 rows from north to south, each with 2560 cells from west to east. Each cell stores four native float32 values in order, bed elevation (m), depth (m), east velocity (m/s) and south velocity (m/s). For a 20-second flyover, pipe `--pontar --tour` to an encoder as 1280 × 800 BGRA at 30 fps.
 
 ## River evolution
 

@@ -50,13 +50,14 @@ struct Terrain {
     double incoming = seconds * inflow,
            precipitation = seconds * rain / 3600000. * inlandArea;
     double error = volume - initial - ocean - incoming - precipitation;
+    if (!std::isfinite(error) ||
+        std::abs(error) >
+            std::max(.1, 1e-5 * (incoming + precipitation + std::abs(ocean))))
+      throw std::runtime_error("Pontar water budget failed");
     std::cout << "Pontar seconds " << seconds << " inlet m3/s " << inflow
               << " rain m3 " << precipitation << " ocean exchange m3 " << ocean
               << " residual m3 " << error << " wet km2 " << wet / 1e6
               << " max speed m/s " << maxSpeed << "\n";
-    if (std::abs(error) >
-        std::max(.1, 1e-5 * (incoming + precipitation + std::abs(ocean))))
-      throw std::runtime_error("Pontar water budget failed");
     if (!output.empty()) {
       std::ofstream out(output, std::ios::binary);
       out.write(reinterpret_cast<const char *>(state), sizeof(Cell) * count);

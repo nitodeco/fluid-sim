@@ -368,7 +368,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           const pontar::Options &options) {
   const bool estuary = scene == Scene::Pontar;
   const bool meander = scene == Scene::Meander || estuary;
-  const bool record = mode == "--timelapse" || mode == "--flood-video";
+  const bool record =
+      mode == "--tour" || mode == "--timelapse" || mode == "--flood-video";
   const bool stream = scene == Scene::Creek || meander;
   const bool bay = scene == Scene::Bay || stream;
   const bool refuel = scene == Scene::Refuel;
@@ -1157,6 +1158,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                sets[parity], {});
         ++steps;
       }
+      if (record) {
+        int frame = steps / stepsPerFrame - 1;
+        view(std::array{5, 6, 0, 3}.at(frame / 150));
+        float progress = float(frame % 150) / 149 - .5f;
+        settings.angle += progress * .28f;
+        settings.zoom *= 1 + .15f * progress;
+      }
       settings.simulationSeconds = steps * pontar::dt;
       settings.dt = 1.f / stepRate;
       cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
@@ -1368,7 +1376,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       std::memcpy(capture.data(), source, bytes);
       if (flood)
         basin::floodCaption(capture.data(), flood->balance(), climate, storm);
-      else
+      else if (!estuary)
         basin::caption(capture.data(), river->stats(), terrainSeed);
       bool written = std::fwrite(capture.data(), 1, bytes, stdout) == bytes;
       device->unmapMemory(memory);
@@ -1594,7 +1602,7 @@ int main(int argc, char **argv) try {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
              "  --pontar [--view 1..8] [--steps N] [--export-state FILE] "
-             "[--inlet m3/s] [--seed N]\n"
+             "[--inlet m3/s] [--seed N] [--tour]\n"
              "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
              "--rain mm/year --current m/s --tide amplitude_m [--storm "
              "mm/hour] [--survey FILE --inlet m3/s]\n"
@@ -1736,6 +1744,8 @@ int main(int argc, char **argv) try {
         climate.tideM > 4)
       throw std::runtime_error("Pontar supports --inlet 0..1200, --storm, "
                                "--current and --tide for events");
+    if (mode == "--tour" && (options.steps || !options.output.empty()))
+      throw std::runtime_error("Use --tour without --steps or --export-state");
     if (options.steps || !options.output.empty())
       mode = "--sample";
   }
@@ -1743,8 +1753,10 @@ int main(int argc, char **argv) try {
       (scene != Scene::Meander || mode == "--timelapse"))
     throw std::runtime_error(
         "Use --storm with --meander outside timelapse mode");
-  if (mode == "--flood-video") {
-    if (scene != Scene::Meander || storm < 0)
+  if (mode == "--tour" && scene != Scene::Pontar)
+    throw std::runtime_error("Use --tour with --pontar");
+  if (mode == "--tour" || mode == "--flood-video") {
+    if (mode == "--flood-video" && (scene != Scene::Meander || storm < 0))
       throw std::runtime_error("Use --meander --storm mm/hour --flood-video");
     std::cout.rdbuf(std::cerr.rdbuf());
     run(nullptr, mode, samples, scene, gate, transferCase, startYears,

@@ -91,7 +91,12 @@ add_test(NAME creek_balance COMMAND fluid --creek --settle)
 add_test(NAME basin_gpu COMMAND fluid --meander --benchmark)
 add_test(NAME flood_gpu COMMAND fluid --meander --light --tide 0.8 --current 0.45 --rain 950 --storm 36 --sample)
 set_tests_properties(basin_gpu flood_gpu PROPERTIES RESOURCE_LOCK basin_image)
-set(fluid_tests flood_gpu basin_gpu creek_balance transfer_display ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
+add_test(NAME pontar_flow COMMAND fluid --pontar --steps 121 --inlet 320 --current 0.4 --storm 36 --tide 0.8)
+add_test(NAME pontar_control COMMAND fluid --pontar --seed 41 --steps 12 --inlet 0 --view 2)
+set_tests_properties(pontar_flow pontar_control PROPERTIES RESOURCE_LOCK pontar_image)
+set_tests_properties(pontar_flow PROPERTIES PASS_REGULAR_EXPRESSION "inlet m3/s 320 rain m3 [1-9]")
+set_tests_properties(pontar_control PROPERTIES PASS_REGULAR_EXPRESSION "inlet m3/s 0 rain m3 0")
+set(fluid_tests pontar_flow pontar_control flood_gpu basin_gpu creek_balance transfer_display ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
   river_flow dam_closed dam_partial gate_cycle)
 add_test(NAME pipe_flow COMMAND fluid --pipes --settle)
 list(APPEND fluid_tests pipe_flow)
