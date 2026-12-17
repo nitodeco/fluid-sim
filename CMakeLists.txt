@@ -42,7 +42,7 @@ set(fluid_tests ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil 
   river_flow dam_closed dam_partial gate_cycle)
 add_test(NAME pipe_flow COMMAND fluid --pipes --settle)
 list(APPEND fluid_tests pipe_flow)
-foreach(scene waterfall turbine blast drop)
+foreach(scene waterfall turbine blast drop cage)
   add_test(NAME ${scene} COMMAND fluid --${scene} --benchmark)
   list(APPEND fluid_tests ${scene})
 endforeach()

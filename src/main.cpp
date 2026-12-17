@@ -30,10 +30,14 @@ enum class Scene {
   Turbine,
   Blast,
   Drop,
-  Pipes
+  Pipes,
+  Cage
 };
-constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
-                                 "pipes"};
+constexpr bool fallingBody(Scene scene) {
+  return scene == Scene::Drop || scene == Scene::Cage;
+}
+constexpr std::array labNames = {"waterfall", "turbine", "blast",
+                                 "drop",      "pipes",   "cage"};
 constexpr int mistSlots = 32768;
 struct Mechanics {
   uint32_t outlet, gateCrossings, closedLeaks, emissions;
@@ -350,7 +354,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   const int experiment = int(scene) - int(Scene::Waterfall);
   Settings settings;
   if (samples == 0)
-    samples = lab ? (scene == Scene::Drop || scene == Scene::Blast ? 48 : 80)
+    samples = lab ? (fallingBody(scene) || scene == Scene::Blast ? 48 : 80)
               : scene == Scene::Tank ? 100
               : scene == Scene::Dam  ? 120
                                      : 160;
@@ -393,7 +397,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   }
   const int cellCount = settings.cells();
   const int volumeCells =
-      lab      ? std::array{7800, 6400, 21000, 21000, 2600}[experiment]
+      lab      ? std::array{7800, 6400, 21000, 21000, 2600, 21000}[experiment]
       : valley ? (scene == Scene::Dam ? 7040 : 6264)
                : baseCount / 8;
   const int count = bay ? cellCount : volumeCells * samples;
@@ -761,7 +765,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           title = std::format("{} | {:.0f} FPS | R replay | Space pause | "
                               "Arrows orbit | +/- zoom",
                               labNames[experiment], titleFrames / seconds);
-        title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes";
+        title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes F10 Cage";
         glfwSetWindowTitle(window, title.c_str());
         titleStart = frameStart;
         titleFrames = 0;
@@ -917,7 +921,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           (settings.angle != cachedView.angle ||
                            settings.elevation != cachedView.elevation ||
                            settings.zoom != cachedView.zoom);
-      const bool dynamicSolid = scene == Scene::Turbine || scene == Scene::Drop;
+      const bool dynamicSolid = scene == Scene::Turbine || fallingBody(scene);
       settings.terrainStride = dynamicSolid || (lab && moving) ? 2
                                : moving                        ? 4
                                                                : 1;
@@ -1083,8 +1087,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         if (scene == Scene::Turbine &&
             (!stats.contacts || std::abs(stats.angle) < .01f))
           throw std::runtime_error("Flow failed to drive turbine");
-        if (scene == Scene::Drop &&
-            (!stats.contacts || stats.height >= 15 || stats.height < 3.79f))
+        if (fallingBody(scene) &&
+            (!stats.contacts || stats.height >= 19 ||
+             stats.height < (scene == Scene::Cage ? 7.19f : 3.79f)))
           throw std::runtime_error("Casting failed to enter water");
         if (scene == Scene::Blast && (!stats.impulses || !stats.emissions))
           throw std::runtime_error("Blast failed to displace water");
@@ -1120,7 +1125,7 @@ int main(int argc, char **argv) try {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
              "  F5 --waterfall, F6 --turbine, F7 --blast, F8 --drop, F9 "
-             "--pipes. R restarts.\n"
+             "--pipes, F10 --cage. R restarts.\n"
              "  Bay grid spacing in metres: 0.5 --light, 1/3 default, 0.25 "
              "--high. --ultra spans 1280 x 512 m at 0.25 m.\n"
              "  --bay-endurance runs a minute of simulated coastal flow.\n"
@@ -1140,6 +1145,8 @@ int main(int argc, char **argv) try {
       scene = Scene::Blast;
     else if (arg == "--drop")
       scene = Scene::Drop;
+    else if (arg == "--cage")
+      scene = Scene::Cage;
     else if (arg == "--pipes")
       scene = Scene::Pipes;
     else if (arg == "--bay")

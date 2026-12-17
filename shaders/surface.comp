@@ -374,7 +374,7 @@ void main() {
         color +=
             keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
       }
-      if (scene == dropScene || scene == turbine || scene == pipes) {
+      if (fallingBody() || scene == turbine || scene == pipes) {
         vec3 through = refract(ray, normal, 1. / refractiveIndex);
         vec3 shift = through - ray;
         float path = clamp(backdrop.w - z, 0., 20.);

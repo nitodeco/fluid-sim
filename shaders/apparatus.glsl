@@ -46,7 +46,7 @@ vec2 apparatus(vec3 eye, vec3 direction) {
         if (step == 0)
           n = side;
         vec3 base = vec3(.11, .23, .31);
-        if (scene == dropScene || scene == turbine && p.x > 21.)
+        if (fallingBody() || scene == turbine && p.x > 21.)
           base = vec3(.82, .31, .065);
         if (scene == falls || scene == turbine && p.x < 21.)
           base = sand(p.xz + p.y) * .71;

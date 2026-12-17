@@ -184,8 +184,7 @@ void transfer(int id, bool scatter) {
         atomicAdd(impulses, 1u);
       }
     }
-    int segments =
-        scene == pipes || scene == turbine || scene == dropScene ? 2 : 1;
+    int segments = scene == pipes || scene == turbine || fallingBody() ? 2 : 1;
     for (int step = 0; step < segments; step++) {
       vec3 start = pos;
       pos += velocity * (dt / segments);
@@ -552,7 +551,7 @@ void main() {
         residual -= pressure[lower].x;
       if ((flags & 2) == 0)
         residual -= pressure[upper].x;
-      if ((scene == dropScene || scene == turbine) && liquid(id)) {
+      if ((fallingBody() || scene == turbine) && liquid(id)) {
         load[axis] = pressure[id].x * (float(cells[upper].weights.x < 0) -
                                        float(cells[lower].weights.x < 0));
       }
@@ -566,7 +565,7 @@ void main() {
                 : 0.;
     cells[id].velocity.xyz = velocity;
     // Face pressures are impulses in units of one full cell of water.
-    if (scene == dropScene && load.y != 0.)
+    if (fallingBody() && load.y != 0.)
       atomicAdd(reaction, int(round(load.y * 256.)));
     if (scene == turbine && pos.x > 21 && any(notEqual(load.xy, vec2(0)))) {
       vec2 arm = vec2(pos.xy) + .5 - hub.xy;

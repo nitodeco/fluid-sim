@@ -23,9 +23,8 @@ void seedExperiment(int id, bool inlet) {
   writeParticle(id, Particle(vec4(pos, surfaceRadius()), vec4(speed, 0)));
 }
 void solidContact(vec3 p, inout vec3 pos, inout vec3 velocity) {
-  if (scene == dropScene &&
-      (abs(pos.y - body.z) > 3. || abs(pos.x - 36.) > 11.2 ||
-       abs(pos.z - 16.) > 11.2))
+  if (fallingBody() && (abs(pos.y - body.z) > (scene == cageScene ? 6.3 : 3.) ||
+                        abs(pos.x - 36.) > 11.2 || abs(pos.z - 16.) > 11.2))
     return;
   if (scene == turbine && pos.x > 21. &&
       (pos.x > 50. || abs(pos.y - 17.) > 14.))
@@ -47,7 +46,7 @@ void solidContact(vec3 p, inout vec3 pos, inout vec3 velocity) {
       atomicAdd(reaction, int(round(change * (arm.y * n.x - arm.x * n.y) * 64. /
                                     samplesPerCell)));
     }
-    if (scene == dropScene)
+    if (fallingBody())
       atomicAdd(reaction, int(round(-change * n.y * 256. / samplesPerCell)));
   }
 }
@@ -57,13 +56,15 @@ void advanceBody() {
                    -5., 5.);
     body.x += dt * body.y;
   }
-  if (scene == dropScene) {
+  if (fallingBody()) {
     body.w =
-        clamp(body.w - 9.81 * dt / cellMeters + float(reaction) / (256. * 740.),
+        clamp(body.w - 9.81 * dt / cellMeters +
+                  float(reaction) / (256. * (scene == cageScene ? 920. : 740.)),
               -85., 65.);
     body.z += dt * body.w;
-    if (body.z < 3.8) {
-      body.z = 3.8;
+    float stopHeight = scene == cageScene ? 7.2 : 3.8;
+    if (body.z < stopHeight) {
+      body.z = stopHeight;
       body.w = abs(body.w) * .09;
     }
   }

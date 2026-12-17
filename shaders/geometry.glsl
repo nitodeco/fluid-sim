@@ -1,4 +1,6 @@
-const int falls = 4, turbine = 5, blast = 6, dropScene = 7, pipes = 8;
+const int falls = 4, turbine = 5, blast = 6, dropScene = 7, pipes = 8,
+          cageScene = 9;
+bool fallingBody() { return scene == dropScene || scene == cageScene; }
 const int mistSlots = 32768;
 const vec3 hub = vec3(36, 17, 16);
 float boxDistance(vec3 q, vec3 halfSize) {
@@ -33,6 +35,14 @@ float rotor(vec3 p) {
 }
 float casting(vec3 p) {
   vec3 q = p - vec3(36, body.z, 16);
+  if (scene == cageScene) {
+    q = abs(q);
+    vec3 ribs = abs(q - vec3(7, 5, 7));
+    float bars =
+        min(min(max(ribs.x, ribs.y), max(ribs.y, ribs.z)), max(ribs.x, ribs.z));
+    float uprights = max(q.y - 5., min(max(q.x, ribs.z), max(q.z, ribs.x)));
+    return max(max(max(q.x, q.z) - 7., q.y - 5.), min(bars, uprights)) - .98;
+  }
   vec2 spoke = sector(q.xz, 0.);
   float ring = length(vec2(length(q.xz) - 9., q.y)) - 1.75;
   float arms =
@@ -62,7 +72,7 @@ float geometry(vec3 p) {
                      max(max(p.x - 20., 8. - abs(p.z - 16.)), p.y - 39.));
     return scene == falls ? rock : min(rock, rotor(p));
   }
-  if (scene == dropScene)
+  if (fallingBody())
     return casting(p);
   if (scene == pipes)
     return min(max(abs(pipeGap(p) + .7) - .7, p.x - 48.), chute(p));
@@ -78,7 +88,7 @@ vec3 solidNormal(vec3 p) {
 vec3 boundaryVelocity(vec3 p) {
   if (scene == turbine && p.x > 21.)
     return body.y * vec3(hub.y - p.y, p.x - hub.x, 0);
-  if (scene == dropScene)
+  if (fallingBody())
     return vec3(0, body.w, 0);
   return vec3(0);
 }
