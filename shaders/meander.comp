@@ -166,10 +166,17 @@ vec2 domainInterval(vec3 origin, vec3 direction) {
               min(farthest.x, min(farthest.y, farthest.z)));
 }
 
-float stepLength(float gap, vec3 direction) {
+float stepLength(vec3 point, float gap, vec3 direction) {
   float approachRate =
       max(.25, -direction.y + SLOPE_BOUND * length(direction.xz));
-  return min(gap / approachRate, max(1., (gap - 78.) * .85));
+  // Only the port contains vertical structures. Bound the march by distance
+  // to the walls, wharves and keep before using short steps inside them.
+  vec2 port = point.xz - vec2(1600, 1140);
+  float walls = max(length(port) - 396., point.y - 50.);
+  float keep = max(length(port - vec2(85, -80)) - 104., point.y - 100.);
+  float docks =
+      max(max(abs(port.x) - 212., abs(port.y - 420.) - 85.), point.y - 4.);
+  return min(gap / approachRate, max(1.5, min(walls, min(keep, docks))));
 }
 
 // Returns the distance to the first crossing of the bed or water surface, or
@@ -201,12 +208,12 @@ float traceSurface(vec3 origin, vec3 direction, float pixelAngle, int steps,
     if (gap < tolerance)
       return distance;
     previous = distance;
-    distance += max(stepLength(gap, direction),
+    distance += max(stepLength(point, gap, direction),
                     .5 + coarseness * pixelAngle * distance);
     if (distance > interval.y)
       return -1.;
   }
-  return distance;
+  return -1.;
 }
 
 float sunShadow(vec3 point, vec3 normal) {
@@ -223,7 +230,7 @@ float sunShadow(vec3 point, vec3 normal) {
         min(visibility, gap / (2. * SUN_ANGULAR_RADIUS * distance + 3.));
     if (visibility < 0.)
       break;
-    distance += clamp(stepLength(gap, SUN), 2. + .02 * distance, 900.);
+    distance += clamp(stepLength(probe, gap, SUN), 2. + .02 * distance, 900.);
   }
   return smoothstep(0., 1., visibility);
 }
@@ -379,7 +386,7 @@ vec3 skyRadiance(vec3 origin, vec3 direction, bool withSun) {
   if (withSun && dot(direction, SUN) > cos(SUN_ANGULAR_RADIUS))
     sky += SUN_DISK_RADIANCE * SUN_IRRADIANCE * transmittance;
   if (direction.y < 0.) {
-    // Beyond the surveyed domain: an unlit ground plane fading into the
+    // Beyond the simulation domain: an unlit ground plane fading into the
     // horizon haze, with no invented terrain.
     float distance = min(4e5, (origin.y + 1.) / max(-direction.y, 1e-4));
     sky = mix(applyAtmosphere(OUTSIDE_GROUND, origin, direction, distance), sky,
