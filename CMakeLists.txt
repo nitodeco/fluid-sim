@@ -8,7 +8,7 @@ target_compile_features(fluid PRIVATE cxx_std_23)
 target_link_libraries(fluid PRIVATE Vulkan::Vulkan glfw)
 target_compile_options(fluid PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(fluid PRIVATE SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-foreach(shader simulation surface pressure simulation-packed surface-packed)
+foreach(shader bay simulation surface pressure simulation-packed surface-packed)
   string(REPLACE "-packed" "" source "${shader}")
   set(defines)
   if(shader MATCHES "-packed$")
@@ -18,7 +18,7 @@ foreach(shader simulation surface pressure simulation-packed surface-packed)
   add_custom_command(OUTPUT "${output}"
     COMMAND Vulkan::glslc --target-env=vulkan1.2 -O ${defines} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${output}"
     COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${output}"
-    DEPENDS shaders/${source}.comp shaders/common.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
+    DEPENDS shaders/${source}.comp shaders/common.glsl shaders/settings.glsl shaders/coast.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
   target_sources(fluid PRIVATE "${output}")
 endforeach()
 enable_testing()
@@ -34,7 +34,9 @@ add_test(NAME dam_partial COMMAND fluid --light --dam --gate 25 --benchmark)
 add_test(NAME gate_cycle COMMAND fluid --gate-cycle)
 add_test(NAME high_tank COMMAND fluid --high --sample)
 add_test(NAME ultra_river COMMAND fluid --ultra --river --sample)
-set(fluid_tests high_tank ultra_river dam_break oil settle light_water light_oil light_settle
+add_test(NAME bay_flow COMMAND fluid --bay --settle)
+add_test(NAME bay_rest COMMAND fluid --bay-rest)
+set(fluid_tests bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
   river_flow dam_closed dam_partial gate_cycle)
 set_tests_properties(dam_closed gate_cycle PROPERTIES RESOURCE_LOCK dam_image)
 if(APPLE)

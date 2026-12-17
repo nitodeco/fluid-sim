@@ -21,7 +21,7 @@ constexpr float cellMeters = 0.08f;
 constexpr int pressureIterations = 10;
 static_assert(nx % 2 == 0);
 
-enum class Scene { Tank, River, Dam };
+enum class Scene { Tank, River, Dam, Bay };
 constexpr int valleyWidth = 120, valleyHeight = 28, valleyDepth = 40;
 struct Material {
   float densityKgM3, dynamicViscosityPaS, tensionNm, refractiveIndex;
@@ -42,6 +42,7 @@ struct Settings {
   float gateOpen = 0;
   int terrainStride = 1;
   int raysPerAxis = 8, texelsPerAxis = 4;
+  int calm = 0;
   bool packed() const { return samplesPerCell > 80; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
@@ -258,8 +259,51 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX * cellMeters < 1.2 || meanY * cellMeters > 1.2)
     throw std::runtime_error("Dam break check failed");
 }
+void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
+              DeviceMemory image, const Settings &settings) {
+  auto state =
+      static_cast<const float *>(device.mapMemory(water, 0, VK_WHOLE_SIZE));
+  auto terrain =
+      static_cast<const float *>(device.mapMemory(bed, 0, VK_WHOLE_SIZE));
+  double initial = 0, total = 0, energy = 0;
+  float peak = 0;
+  for (int id = 0; id < settings.cells(); ++id) {
+    float h = state[4 * id], mx = state[4 * id + 1], mz = state[4 * id + 2],
+          foam = state[4 * id + 3];
+    if (!(h >= 0 && h < 30 && foam >= 0 && foam <= 1 && std::isfinite(mx + mz)))
+      throw std::runtime_error("Invalid bay state");
+    initial += terrain[2 * id + 1];
+    total += h;
+    energy += (mx * mx + mz * mz) / std::max(0.001f, h);
+    peak = std::max(peak, h);
+  }
+  device.unmapMemory(water);
+  device.unmapMemory(bed);
+  std::cout << "Volume " << total * settings.spacing * settings.spacing
+            << " m3, relative drift " << std::abs(total / initial - 1)
+            << ", RMS speed " << std::sqrt(energy / total)
+            << " m/s, peak depth " << peak << " m\n";
+  if (!(initial > 0 && std::abs(total / initial - 1) < 0.0001 &&
+        (settings.calm ? energy / total < 1e-10 : energy / total > 1e-6)))
+    throw std::runtime_error("Bay conservation check failed");
+  auto colors = static_cast<const unsigned char *>(
+      device.mapMemory(image, 0, VK_WHOLE_SIZE));
+  std::ofstream output("bay.ppm", std::ios::binary);
+  output << "P6\n" << width << " " << height << "\n255\n";
+  int dark = 0, bright = 0;
+  for (int i = 0; i < width * height; ++i) {
+    dark += colors[4 * i + 1] < 130;
+    bright += colors[4 * i + 1] > 165;
+    for (int channel = 2; channel >= 0; --channel)
+      output.put(colors[4 * i + channel]);
+  }
+  device.unmapMemory(image);
+  if (!output || bright < 1000 || dark < 1000)
+    throw std::runtime_error("Invalid bay image");
+}
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate) {
+  const bool bay = scene == Scene::Bay;
   Settings settings;
   if (samples == 0)
     samples = scene == Scene::Tank ? 100 : scene == Scene::River ? 160 : 120;
@@ -273,7 +317,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   settings.texelsPerAxis = std::min(settings.raysPerAxis / 2, 16);
   settings.scene = scene;
   settings.gateOpen = gate;
-  const bool valley = scene != Scene::Tank;
+  const bool valley = scene == Scene::River || scene == Scene::Dam;
+  const int bayRate = samples >= 800 ? 120 : samples == 160 ? 90 : 60;
+  if (bay) {
+    settings.calm = mode == "--bay-rest";
+    settings.grid[0] = 1536 * bayRate / 60;
+    settings.grid[1] = 1;
+    settings.grid[2] = 1024 * bayRate / 60;
+    settings.spacing = 30.f / bayRate;
+    settings.elevation = 0.49f;
+    settings.angle = 0.28f;
+    settings.samplesPerCell = 0;
+  }
   if (valley) {
     settings.grid[0] = valleyWidth;
     settings.grid[1] = valleyHeight;
@@ -284,11 +339,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   const int cellCount = settings.cells();
   const int volumeCells =
       valley ? (scene == Scene::Dam ? 7040 : 6264) : baseCount / 8;
-  const int count = volumeCells * samples;
+  const int count = bay ? cellCount : volumeCells * samples;
   Scene nextScene = scene;
   bool initialize = true;
   Settings cachedView;
-  constexpr int stepRate = 120;
+  const int stepRate = bay ? bayRate : 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown",
@@ -333,7 +388,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto device = gpu.createDeviceUnique({{}, queueInfo, {}, deviceExtensions});
   auto queue = device->getQueue(family, 0);
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
-            << " particles" << std::endl;
+            << (bay ? " shallow water cells" : " particles") << std::endl;
   settings.grid[3] = count;
 
   settings.dt = 1.f / stepRate;
@@ -378,8 +433,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     images = device->getSwapchainImagesKHR(*swapchain);
   }
   int pixelCount = settings.screen[0] * settings.screen[1];
-  size_t particleBytes =
-      count * (settings.packed() ? sizeof(PackedParticle) : sizeof(Particle));
+  size_t particleBytes = count * (bay                 ? 4 * sizeof(float)
+                                  : settings.packed() ? sizeof(PackedParticle)
+                                                      : sizeof(Particle));
   const auto limits = gpu.getProperties().limits;
   if (particleBytes > limits.maxStorageBufferRange ||
       unsigned(count + 127) / 128 > limits.maxComputeWorkGroupCount[0])
@@ -388,31 +444,40 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   constexpr int cellsPerSortBlock = 1024;
   const int sortBlocks =
       (cellCount + cellsPerSortBlock - 1) / cellsPerSortBlock;
-  const int bedCells = settings.grid[0] * settings.grid[2];
+  const int bedCells = bay ? 0 : settings.grid[0] * settings.grid[2];
   const int lightTexels =
       bedCells * settings.texelsPerAxis * settings.texelsPerAxis;
   const int lightRays = bedCells * settings.raysPerAxis * settings.raysPerAxis;
-  std::array buffers = {
-      allocate(*device, gpu, particleBytes),
-      allocate(*device, gpu, cellCount * sizeof(GridCell)),
-      allocate(*device, gpu, pixelCount * 24),
-      allocate(*device, gpu, pixelCount * 4),
-      allocate(*device, gpu, cellCount * 16),
-      allocate(*device, gpu,
-               (settings.grid[0] + settings.grid[1]) *
-                   (settings.grid[2] + settings.grid[1]) * sizeof(uint32_t)),
-      allocate(*device, gpu,
-               settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
-      allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
-      allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
-      allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
-      allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0)),
-      allocate(*device, gpu, particleBytes),
-      allocate(*device, gpu, count * sizeof(uint32_t)),
-      allocate(*device, gpu,
-               (cellCount + count + sortBlocks) * sizeof(uint32_t)),
-      allocate(*device, gpu, count * sizeof(uint32_t)),
-      allocate(*device, gpu, cellCount * 4 * sizeof(int32_t))};
+  std::vector<BufferAllocation> buffers;
+  if (bay) {
+    for (size_t bytes : {size_t(cellCount) * 16, size_t(cellCount) * 16,
+                         size_t(cellCount) * 8, size_t(pixelCount) * 4})
+      buffers.push_back(allocate(*device, gpu, bytes));
+  } else {
+    std::array particleBuffers = {
+        allocate(*device, gpu, particleBytes),
+        allocate(*device, gpu, cellCount * sizeof(GridCell)),
+        allocate(*device, gpu, pixelCount * 24),
+        allocate(*device, gpu, pixelCount * 4),
+        allocate(*device, gpu, cellCount * 16),
+        allocate(*device, gpu,
+                 (settings.grid[0] + settings.grid[1]) *
+                     (settings.grid[2] + settings.grid[1]) * sizeof(uint32_t)),
+        allocate(*device, gpu,
+                 settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
+        allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
+        allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
+        allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
+        allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0)),
+        allocate(*device, gpu, particleBytes),
+        allocate(*device, gpu, count * sizeof(uint32_t)),
+        allocate(*device, gpu,
+                 (cellCount + count + sortBlocks) * sizeof(uint32_t)),
+        allocate(*device, gpu, count * sizeof(uint32_t)),
+        allocate(*device, gpu, cellCount * 4 * sizeof(int32_t))};
+    for (auto &buffer : particleBuffers)
+      buffers.push_back(std::move(buffer));
+  }
   // Sorting alternates particle storage between these binding pairs.
   constexpr std::array<std::pair<unsigned, unsigned>, 2> sortedPairs = {
       std::pair{0u, 11u}, std::pair{12u, 14u}};
@@ -432,21 +497,28 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   for (unsigned parity = 0; parity < sets.size(); parity++)
     for (unsigned i = 0; i < buffers.size(); i++) {
       unsigned source = i;
-      for (auto [first, second] : sortedPairs)
-        if (parity == 1 && (i == first || i == second))
-          source = i == first ? second : first;
+      if (bay && i < 2)
+        source = i ^ parity;
+      if (!bay)
+        for (auto [first, second] : sortedPairs)
+          if (parity == 1 && (i == first || i == second))
+            source = i == first ? second : first;
       DescriptorBufferInfo info(*buffers[source].buffer, 0, VK_WHOLE_SIZE);
       device->updateDescriptorSets(
           WriteDescriptorSet(sets[parity], i, 0, 1, type, nullptr, &info), {});
     }
   unsigned parity = 0;
-  auto simulation = loadPipeline(*device, *pipelineLayout,
-                                 settings.packed() ? "/simulation-packed.spv"
-                                                   : "/simulation.spv");
-  auto pressure = loadPipeline(*device, *pipelineLayout, "/pressure.spv");
-  auto rendering =
-      loadPipeline(*device, *pipelineLayout,
-                   settings.packed() ? "/surface-packed.spv" : "/surface.spv");
+  auto simulation =
+      bay ? loadPipeline(*device, *pipelineLayout, "/bay.spv")
+          : loadPipeline(*device, *pipelineLayout,
+                         settings.packed() ? "/simulation-packed.spv"
+                                           : "/simulation.spv");
+  auto pressure = bay ? UniquePipeline{}
+                      : loadPipeline(*device, *pipelineLayout, "/pressure.spv");
+  auto rendering = bay ? UniquePipeline{}
+                       : loadPipeline(*device, *pipelineLayout,
+                                      settings.packed() ? "/surface-packed.spv"
+                                                        : "/surface.spv");
   auto commands = device->createCommandPoolUnique(
       {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
   constexpr uint32_t slots = 2;
@@ -467,7 +539,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       device->createQueryPoolUnique({{}, QueryType::eTimestamp, maxQueries});
   std::vector<std::string> queryLabels;
   std::map<std::string, double> gpuCost;
-  reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
+  if (!bay)
+    reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
@@ -523,6 +596,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         nextScene = Scene::River;
       if (glfwGetKey(window, GLFW_KEY_F3) || glfwGetKey(window, GLFW_KEY_D))
         nextScene = Scene::Dam;
+      if (glfwGetKey(window, GLFW_KEY_F4) || glfwGetKey(window, GLFW_KEY_B))
+        nextScene = Scene::Bay;
       if (nextScene != scene)
         break;
       if (scene == Scene::Dam) {
@@ -549,7 +624,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.gateOpen = gate;
         steps = 0;
         parity = 0;
-        reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
+        if (!bay)
+          reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
+                settings);
       }
       settings.angle += 1.4f * cameraStep *
                         (glfwGetKey(window, GLFW_KEY_RIGHT) -
@@ -563,7 +640,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.material = water;
         settings.absorption = 1;
       }
-      if (glfwGetKey(window, GLFW_KEY_2)) {
+      if (!bay && glfwGetKey(window, GLFW_KEY_2)) {
         settings.material = silicone;
         settings.absorption = 3;
       }
@@ -585,6 +662,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               100 * settings.gateOpen)
                 : "",
             title);
+        if (bay)
+          title = std::format(
+              "Bay | 768 x 512 m | {} | Mouse disturb | Arrows orbit | +/- "
+              "zoom | R reset | Space pause | F1-F4 scenes",
+              paused ? "Paused"
+                     : std::format("{:.0f} FPS", titleFrames / seconds));
+        else
+          title = "B Bay | " + title;
         glfwSetWindowTitle(window, title.c_str());
         titleStart = frameStart;
         titleFrames = 0;
@@ -656,7 +741,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       dispatch(9, count);
       initialize = false;
       // Dense substeps gather particles for the next substep as they move.
-      if (dense) {
+      if (dense && !bay) {
         dispatch(16, cellCount);
         dispatch(1, count);
       }
@@ -676,71 +761,88 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
     }
-    if (gateCycle)
-      settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
-                          : steps < 2 * stepRate                    ? 0.25f
-                                                                    : 1.f;
-    if (stepCount > 0) {
-      for (int pass : {10, 11, 12, 14, 15, 13})
-        dispatch(pass, pass == 10                 ? cellCount
-                       : pass == 14               ? 128
-                       : pass == 12 || pass == 15 ? sortBlocks * 128
-                                                  : count);
-      parity ^= 1;
-      cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
-                             sets[parity], {});
-    }
-    for (int substep = 0; substep < stepCount; substep++) {
-      dispatch(0, cellCount);
-      if (!dense)
-        dispatch(1, count);
-      if (dense)
-        dispatch(7, cellCount);
-      dispatch(2, cellCount);
-      dispatch(4, cellCount);
-      dispatch(3, cellCount);
-      cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
-      currentPipeline = "pressure";
-      for (int i = 0; i < pressureIterations; i++) {
-        dispatch(0, cellCount / 2);
-        dispatch(1, cellCount / 2);
+    if (bay) {
+      currentPipeline = "bay";
+      for (int substep = 0; substep < stepCount; substep++) {
+        settings.simulationSeconds = steps * settings.dt;
+        dispatch(1, cellCount);
+        parity ^= 1;
+        cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                               sets[parity], {});
+        ++steps;
       }
-      cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
-      currentPipeline = "sim";
-      dispatch(5, cellCount);
-      if (dense)
-        dispatch(8, cellCount);
-      dispatch(6, count);
-      steps++;
-    }
-    settings.simulationSeconds = steps * settings.dt;
-    const bool moving = valley && cachedView.scene == scene &&
-                        (settings.angle != cachedView.angle ||
-                         settings.elevation != cachedView.elevation ||
-                         settings.zoom != cachedView.zoom);
-    settings.terrainStride = moving ? 4 : 1;
-    const bool refreshTerrain =
-        valley && (moving || cachedView.scene != scene ||
-                   cachedView.terrainStride != settings.terrainStride);
-    cachedView = settings;
-    measure(0);
-    cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
-    currentPipeline = "render";
-    if (refreshTerrain) {
-      int stride = settings.terrainStride;
-      dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
-                      ((settings.screen[1] + stride - 1) / stride));
-    }
-    for (int pass = 0; pass < 8; pass++) {
-      int items = pass == 1 ? count : pixelCount;
-      if (pass == 0)
-        items = std::max(items, lightTexels);
-      if (pass == 2)
-        items = std::max(items, lightRays);
-      dispatch(pass, items);
-      if (breakdown && (pass == 1 || pass == 5)) {
-        measure(pass == 1 ? 1 : 2);
-        cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+      settings.simulationSeconds = steps * settings.dt;
+      measure(0);
+      if (breakdown)
+        cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
+      dispatch(2, pixelCount);
+    } else {
+      if (gateCycle)
+        settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
+                            : steps < 2 * stepRate                    ? 0.25f
+                                                                      : 1.f;
+      if (stepCount > 0) {
+        for (int pass : {10, 11, 12, 14, 15, 13})
+          dispatch(pass, pass == 10                 ? cellCount
+                         : pass == 14               ? 128
+                         : pass == 12 || pass == 15 ? sortBlocks * 128
+                                                    : count);
+        parity ^= 1;
+        cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                               sets[parity], {});
+      }
+      for (int substep = 0; substep < stepCount; substep++) {
+        dispatch(0, cellCount);
+        if (!dense)
+          dispatch(1, count);
+        if (dense)
+          dispatch(7, cellCount);
+        dispatch(2, cellCount);
+        dispatch(4, cellCount);
+        dispatch(3, cellCount);
+        cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
+        currentPipeline = "pressure";
+        for (int i = 0; i < pressureIterations; i++) {
+          dispatch(0, cellCount / 2);
+          dispatch(1, cellCount / 2);
+        }
+        cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
+        currentPipeline = "sim";
+        dispatch(5, cellCount);
+        if (dense)
+          dispatch(8, cellCount);
+        dispatch(6, count);
+        steps++;
+      }
+      settings.simulationSeconds = steps * settings.dt;
+      const bool moving = valley && cachedView.scene == scene &&
+                          (settings.angle != cachedView.angle ||
+                           settings.elevation != cachedView.elevation ||
+                           settings.zoom != cachedView.zoom);
+      settings.terrainStride = moving ? 4 : 1;
+      const bool refreshTerrain =
+          valley && (moving || cachedView.scene != scene ||
+                     cachedView.terrainStride != settings.terrainStride);
+      cachedView = settings;
+      measure(0);
+      cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+      currentPipeline = "render";
+      if (refreshTerrain) {
+        int stride = settings.terrainStride;
+        dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
+                        ((settings.screen[1] + stride - 1) / stride));
+      }
+      for (int pass = 0; pass < 8; pass++) {
+        int items = pass == 1 ? count : pixelCount;
+        if (pass == 0)
+          items = std::max(items, lightTexels);
+        if (pass == 2)
+          items = std::max(items, lightRays);
+        dispatch(pass, items);
+        if (breakdown && (pass == 1 || pass == 5)) {
+          measure(pass == 1 ? 1 : 2);
+          cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+        }
       }
     }
     cmd.pipelineBarrier(compute, transfer | PipelineStageFlagBits::eHost, {},
@@ -779,7 +881,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       cmd.end();
       queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), fence);
     }
-    if (!window && !valley && mode == "--settle" && steps == 336) {
+    if (!window && scene == Scene::Tank && mode == "--settle" && steps == 336) {
       queue.waitIdle();
       const void *particles =
           device->mapMemory(*buffers[parity ? 11 : 0].memory, 0, VK_WHOLE_SIZE);
@@ -842,7 +944,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
               << timings[timings.size() * 95 / 100] << " ms, "
               << steps * settings.dt / elapsed << "x real time\n";
   }
-  if (!window) {
+  if (!window && bay) {
+    checkBay(*device, *buffers[parity].memory, *buffers[2].memory,
+             *buffers[3].memory, settings);
+  } else if (!window) {
     if (valley) {
       auto counters = static_cast<uint32_t *>(
           device->mapMemory(*buffers[10].memory, 0, 16));
@@ -873,7 +978,9 @@ int main(int argc, char **argv) try {
     const std::string_view arg = argv[i];
     if (arg == "--help") {
       std::cout
-          << "fluid [--tank | --river | --dam] [--gate 0..100]\n"
+          << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+             "  Bay grid spacing in metres: 0.5 default, 1/3 --fine, 0.25 "
+             "--high.\n"
              "  Default particles per cell: tank 100, river 160, dam 120.\n"
              "  --light 8, --dense 80, --fine 160, --high 800, --ultra 8000.\n"
              "  High and ultra prioritize density over frame rate.\n"
@@ -882,7 +989,9 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--river")
+    if (arg == "--bay")
+      scene = Scene::Bay;
+    else if (arg == "--river")
       scene = Scene::River;
     else if (arg == "--tank")
       scene = Scene::Tank;
@@ -911,9 +1020,11 @@ int main(int argc, char **argv) try {
   }
   if (mode == "--gate-cycle")
     scene = Scene::Dam;
-  if (mode == "--sample" || mode == "--gate-cycle" || mode == "--benchmark" ||
-      mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
-      mode == "--settle") {
+  if (mode == "--bay-rest")
+    scene = Scene::Bay;
+  if (mode == "--bay-rest" || mode == "--sample" || mode == "--gate-cycle" ||
+      mode == "--benchmark" || mode == "--breakdown" ||
+      mode == "--gpu-profile" || mode == "--oil" || mode == "--settle") {
     run(nullptr, mode, samples, scene, gate);
     return 0;
   }
