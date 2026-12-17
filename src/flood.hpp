@@ -145,8 +145,8 @@ class Flood {
     float64x2_t cr = vbslq_f64(aGeB, cOther, crIn);
     float64x2_t un = alongZ ? vl : ul;
     float64x2_t vn = alongZ ? vr : ur;
-    float64x2_t wave = vmaxq_f64(vaddq_f64(vabsq_f64(un), cl),
-                                 vaddq_f64(vabsq_f64(vn), cr));
+    float64x2_t wave =
+        vmaxq_f64(vaddq_f64(vabsq_f64(un), cl), vaddq_f64(vabsq_f64(vn), cr));
     float64x2_t outgoing =
         vmulq_f64(vmulq_f64(halfRatio, hl), vaddq_f64(un, wave));
     float64x2_t incoming =
@@ -277,8 +277,8 @@ class Flood {
       Fn *fn;
     } ctx{&fn};
     dispatch_apply_f(
-        size_t(count),
-        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
+        size_t(count), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+        &ctx,
         [](void *p, size_t idx) { (*static_cast<Ctx *>(p)->fn)(int(idx)); });
 #else
     unsigned hw = std::thread::hardware_concurrency();
@@ -310,25 +310,18 @@ class Flood {
 
 #if BASIN_FLOOD_NEON
   // Sub-pass 1: Z-faces (z, z+1), overwrite zMass..zP in place, initialize nxt
-  static inline void rowZPassNeon(int x0, int vecStop,
-                                  const double *__restrict hc,
-                                  const double *__restrict mxc,
-                                  const double *__restrict mzc,
-                                  const float *__restrict ec,
-                                  const double *__restrict hb,
-                                  const float *__restrict eb,
-                                  const double *__restrict uCur,
-                                  const double *__restrict vCur,
-                                  const double *__restrict cCur,
-                                  const double *__restrict uBot,
-                                  const double *__restrict vBot,
-                                  const double *__restrict cBot,
-                                  double *__restrict zMass,
-                                  double *__restrict zMx,
-                                  double *__restrict zMz, double *__restrict zP,
-                                  double *__restrict hn, double *__restrict mxn,
-                                  double *__restrict mzn, double halfRatio,
-                                  double qtrGRatio) {
+  static inline void
+  rowZPassNeon(int x0, int vecStop, const double *__restrict hc,
+               const double *__restrict mxc, const double *__restrict mzc,
+               const float *__restrict ec, const double *__restrict hb,
+               const float *__restrict eb, const double *__restrict uCur,
+               const double *__restrict vCur, const double *__restrict cCur,
+               const double *__restrict uBot, const double *__restrict vBot,
+               const double *__restrict cBot, double *__restrict zMass,
+               double *__restrict zMx, double *__restrict zMz,
+               double *__restrict zP, double *__restrict hn,
+               double *__restrict mxn, double *__restrict mzn, double halfRatio,
+               double qtrGRatio) {
     const float64x2_t halfRV = vdupq_n_f64(halfRatio);
     const float64x2_t qtrGRV = vdupq_n_f64(qtrGRatio);
     for (int x = x0; x < vecStop; x += 2) {
@@ -359,16 +352,13 @@ class Flood {
   }
 
   // Sub-pass 2: X-faces (x, x+1), accumulate into L1-hot nxt + rain
-  static inline void rowXPassNeon(int x0, int vecStop,
-                                  const double *__restrict hc,
-                                  const float *__restrict ec,
-                                  const double *__restrict uCur,
-                                  const double *__restrict vCur,
-                                  const double *__restrict cCur,
-                                  double *__restrict hn, double *__restrict mxn,
-                                  double *__restrict mzn, double rainH,
-                                  double halfRatio, double qtrGRatio,
-                                  Flux &prevX) {
+  static inline void
+  rowXPassNeon(int x0, int vecStop, const double *__restrict hc,
+               const float *__restrict ec, const double *__restrict uCur,
+               const double *__restrict vCur, const double *__restrict cCur,
+               double *__restrict hn, double *__restrict mxn,
+               double *__restrict mzn, double rainH, double halfRatio,
+               double qtrGRatio, Flux &prevX) {
     const float64x2_t zero = vdupq_n_f64(0.);
     const float64x2_t halfRV = vdupq_n_f64(halfRatio);
     const float64x2_t qtrGRV = vdupq_n_f64(qtrGRatio);
@@ -396,9 +386,9 @@ class Flood {
       pMz = xmz;
       pP = xp;
 
-      vst1q_f64(hn + x,
-                vaddq_f64(vaddq_f64(vld1q_f64(hn + x), vsubq_f64(lm, xm)),
-                          rainV));
+      vst1q_f64(
+          hn + x,
+          vaddq_f64(vaddq_f64(vld1q_f64(hn + x), vsubq_f64(lm, xm)), rainV));
       vst1q_f64(mxn + x,
                 vaddq_f64(vld1q_f64(mxn + x),
                           vaddq_f64(vsubq_f64(lmx, xmx), vaddq_f64(lp, xp))));
@@ -412,9 +402,9 @@ class Flood {
   // Sub-pass 3: Branchless validity + Manning friction + maxSpeed on L1-hot nxt
   static void rowFricPassNeon(int x0, int vecStop, const double *__restrict hn,
                               double *__restrict mxn, double *__restrict mzn,
-                              double cFric, bool trackWet,
-                              double &bandMaxSpeed, bool &bandInvalid,
-                              int &rowNewMin, int &rowNewMax) {
+                              double cFric, bool trackWet, double &bandMaxSpeed,
+                              bool &bandInvalid, int &rowNewMin,
+                              int &rowNewMax) {
     const float64x2_t zero = vdupq_n_f64(0.);
     const float64x2_t one = vdupq_n_f64(1.);
     const float64x2_t eps = vdupq_n_f64(dryEps);
@@ -436,10 +426,10 @@ class Flood {
 
         float64x2_t s0 = vaddq_f64(vaddq_f64(nh0, nmx0), nmz0);
         float64x2_t s1 = vaddq_f64(vaddq_f64(nh1, nmx1), nmz1);
-        uint64x2_t ok0 = vandq_u64(vcgeq_f64(nh0, zero),
-                                   vceqq_f64(vsubq_f64(s0, s0), zero));
-        uint64x2_t ok1 = vandq_u64(vcgeq_f64(nh1, zero),
-                                   vceqq_f64(vsubq_f64(s1, s1), zero));
+        uint64x2_t ok0 =
+            vandq_u64(vcgeq_f64(nh0, zero), vceqq_f64(vsubq_f64(s0, s0), zero));
+        uint64x2_t ok1 =
+            vandq_u64(vcgeq_f64(nh1, zero), vceqq_f64(vsubq_f64(s1, s1), zero));
         validAcc = vandq_u64(validAcc, vandq_u64(ok0, ok1));
 
         uint64x2_t wet0 = vcgtq_f64(nh0, eps);
@@ -486,9 +476,9 @@ class Flood {
         float64x2_t nmx = vld1q_f64(mxn + x);
         float64x2_t nmz = vld1q_f64(mzn + x);
         float64x2_t s = vaddq_f64(vaddq_f64(nh, nmx), nmz);
-        validAcc = vandq_u64(
-            validAcc,
-            vandq_u64(vcgeq_f64(nh, zero), vceqq_f64(vsubq_f64(s, s), zero)));
+        validAcc =
+            vandq_u64(validAcc, vandq_u64(vcgeq_f64(nh, zero),
+                                          vceqq_f64(vsubq_f64(s, s), zero)));
         uint64x2_t wet = vcgtq_f64(nh, eps);
         float64x2_t hs = vbslq_f64(wet, nh, one);
         float64x2_t r = invCbrtVec(hs);
@@ -513,9 +503,9 @@ class Flood {
         float64x2_t nmx = vld1q_f64(mxn + x);
         float64x2_t nmz = vld1q_f64(mzn + x);
         float64x2_t s = vaddq_f64(vaddq_f64(nh, nmx), nmz);
-        validAcc = vandq_u64(
-            validAcc,
-            vandq_u64(vcgeq_f64(nh, zero), vceqq_f64(vsubq_f64(s, s), zero)));
+        validAcc =
+            vandq_u64(validAcc, vandq_u64(vcgeq_f64(nh, zero),
+                                          vceqq_f64(vsubq_f64(s, s), zero)));
         uint64x2_t wet = vcgtq_f64(nh, eps);
         float64x2_t hs = vbslq_f64(wet, nh, one);
         float64x2_t invH;
@@ -625,7 +615,8 @@ class Flood {
     } else {
       int zp = zBegin - 1;
       int w0 = bandAllFull ? 0 : std::min(wetMinCur[zp], wetMinCur[zBegin]);
-      int w1 = bandAllFull ? nx - 1 : std::max(wetMaxCur[zp], wetMaxCur[zBegin]);
+      int w1 =
+          bandAllFull ? nx - 1 : std::max(wetMaxCur[zp], wetMaxCur[zBegin]);
       if (w0 <= w1) {
         if (bandAllFull && (wetMinCur[zp] > 0 || wetMaxCur[zp] < nx - 1)) {
           std::memset(uBot, 0, size_t(nx) * sizeof(double));
@@ -638,10 +629,9 @@ class Flood {
         const double *ht = hCur.data() + rTop, *hc = hCur.data() + rCur;
         const float *et = elev.data() + rTop, *ec = elev.data() + rCur;
         for (int x = w0; x <= w1; x++) {
-          Flux f = interiorFaceScalar(ht[x], hc[x], double(et[x]),
-                                      double(ec[x]), uBot[x], vBot[x], cBot[x],
-                                      uCur[x], vCur[x], cCur[x], true,
-                                      halfRatio, qtrGRatio);
+          Flux f = interiorFaceScalar(
+              ht[x], hc[x], double(et[x]), double(ec[x]), uBot[x], vBot[x],
+              cBot[x], uCur[x], vCur[x], cCur[x], true, halfRatio, qtrGRatio);
           zMass[x] = f.mass;
           zMx[x] = f.mx;
           zMz[x] = f.mz;
@@ -657,8 +647,7 @@ class Flood {
       }
     }
 
-    const double inletDelta =
-        flow > 0. ? flow * dt / (area * inletCells) : 0.;
+    const double inletDelta = flow > 0. ? flow * dt / (area * inletCells) : 0.;
 
     auto clearRange = [](double *a, double *b, double *c, int lo, int hi) {
       if (lo <= hi) {
@@ -676,7 +665,8 @@ class Flood {
 
       int prevCurW0 = wetMinCur[z], prevCurW1 = wetMaxCur[z];
       if (hasBot) {
-        if (bandAllFull && (wetMinCur[z + 1] > 0 || wetMaxCur[z + 1] < nx - 1)) {
+        if (bandAllFull &&
+            (wetMinCur[z + 1] > 0 || wetMaxCur[z + 1] < nx - 1)) {
           std::memset(uBot, 0, size_t(nx) * sizeof(double));
           std::memset(vBot, 0, size_t(nx) * sizeof(double));
           std::memset(cBot, 0, size_t(nx) * sizeof(double));
@@ -722,8 +712,8 @@ class Flood {
 
       Flux prevX{0., 0., 0., 0.};
       if (x0 == 0) {
-        prevX = exteriorFace(true, openRow, false, double(ec[0]), hc[0],
-                             mxc[0], mzc[0], halfRatio, qtrGRatio, sea);
+        prevX = exteriorFace(true, openRow, false, double(ec[0]), hc[0], mxc[0],
+                             mzc[0], halfRatio, qtrGRatio, sea);
         if (openRow)
           bandOcean += prevX.mass * area;
       }
@@ -762,10 +752,10 @@ class Flood {
           if (openRow)
             bandOcean -= rightX.mass * area;
         } else {
-          rightX = interiorFaceScalar(
-              hc[x], hc[x + 1], double(ec[x]), double(ec[x + 1]), uCur[x],
-              vCur[x], cCur[x], uCur[x + 1], vCur[x + 1], cCur[x + 1], false,
-              halfRatio, qtrGRatio);
+          rightX = interiorFaceScalar(hc[x], hc[x + 1], double(ec[x]),
+                                      double(ec[x + 1]), uCur[x], vCur[x],
+                                      cCur[x], uCur[x + 1], vCur[x + 1],
+                                      cCur[x + 1], false, halfRatio, qtrGRatio);
         }
 
         double tm = zMass[x], tmx = zMx[x], tmz = zMz[x], tp = zP[x];
@@ -785,14 +775,14 @@ class Flood {
             bandOcean -= botZ.mass * area;
         }
 
-        double nh = hc[x] + (prevX.mass - rightX.mass) + (tm - botZ.mass) +
-                    rainH;
+        double nh =
+            hc[x] + (prevX.mass - rightX.mass) + (tm - botZ.mass) + rainH;
         if (applyInlet && x >= inletStart && x < inletStart + inletCells)
           nh += inletDelta;
         double nmx = mxc[x] + (prevX.mx - rightX.mx) + (prevX.p + rightX.p) +
                      (tmx - botZ.mx);
-        double nmz = mzc[x] + (prevX.mz - rightX.mz) + (tmz - botZ.mz) +
-                     (tp + botZ.p);
+        double nmz =
+            mzc[x] + (prevX.mz - rightX.mz) + (tmz - botZ.mz) + (tp + botZ.p);
         prevX = rightX;
 
         if (!(nh >= 0. && std::isfinite(nh + nmx + nmz))) {
@@ -812,10 +802,9 @@ class Flood {
               nmx *= invF;
               nmz *= invF;
             }
-            bandMaxSpeed =
-                std::max(bandMaxSpeed,
-                         std::max(std::abs(nmx), std::abs(nmz)) * invH +
-                             std::sqrt(gravity * nh));
+            bandMaxSpeed = std::max(
+                bandMaxSpeed, std::max(std::abs(nmx), std::abs(nmz)) * invH +
+                                  std::sqrt(gravity * nh));
           } else {
             bandMaxSpeed = std::max(bandMaxSpeed, std::sqrt(gravity * nh));
           }
@@ -870,10 +859,9 @@ class Flood {
         vSum += h;
         wp[i] = {h, mx, mz};
         sp[i].depth = float(h);
-        sp[i].discharge =
-            (h > dryEps && (mx != 0. || mz != 0.))
-                ? float(std::sqrt(mx * mx + mz * mz) / h)
-                : 0.f;
+        sp[i].discharge = (h > dryEps && (mx != 0. || mz != 0.))
+                              ? float(std::sqrt(mx * mx + mz * mz) / h)
+                              : 0.f;
       }
       partialVol[size_t(b)] = vSum;
     });
@@ -887,14 +875,14 @@ public:
   Flood(const std::vector<Sample> &terrain, Climate forcing, double stormMmHour,
         double inlet, double roughness = .031, int columns = width,
         int lines = rows, int shoreRow = coast, double spacingM = spacing)
-      : nx(columns), nz(lines), shore(shoreRow),
-        inletStart(0), inletCells(1), dx(spacingM),
-        rainRate(stormMmHour / 3600000.), flow(inlet), manning(roughness),
-        climate(forcing), surface(terrain), state(terrain.size()),
-        elev(terrain.size()), hCur(terrain.size(), 0.),
+      : nx(columns), nz(lines), shore(shoreRow), inletStart(0), inletCells(1),
+        dx(spacingM), rainRate(stormMmHour / 3600000.), flow(inlet),
+        manning(roughness), climate(forcing), surface(terrain),
+        state(terrain.size()), elev(terrain.size()), hCur(terrain.size(), 0.),
         mxCur(terrain.size(), 0.), mzCur(terrain.size(), 0.),
         hNxt(terrain.size(), 0.), mxNxt(terrain.size(), 0.),
-        mzNxt(terrain.size(), 0.), wetMinCur(size_t(std::max(0, lines)), columns),
+        mzNxt(terrain.size(), 0.),
+        wetMinCur(size_t(std::max(0, lines)), columns),
         wetMaxCur(size_t(std::max(0, lines)), -1),
         wetMinNxt(size_t(std::max(0, lines)), columns),
         wetMaxNxt(size_t(std::max(0, lines)), -1),

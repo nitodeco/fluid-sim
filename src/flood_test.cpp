@@ -7,7 +7,8 @@ static void check(bool valid, const char *failure) {
   if (!valid)
     throw std::runtime_error(failure);
 }
-template <typename Fn> static void checkThrowsInvalid(Fn &&fn, const char *msg) {
+template <typename Fn>
+static void checkThrowsInvalid(Fn &&fn, const char *msg) {
   try {
     fn();
   } catch (const std::invalid_argument &) {
@@ -52,12 +53,14 @@ int main() try {
             std::abs(b.residual) < 1e-7,
         "Marine exchange");
 
-  // Domain edge cases: nz == 1 (closed & open), minimum odd nx == 5, shore == 0, advance(0)
+  // Domain edge cases: nz == 1 (closed & open), minimum odd nx == 5, shore ==
+  // 0, advance(0)
   {
     std::vector<Sample> row1(5, Sample{-1.5f, 1.5f, 0, 0});
     Flood open1d(row1, {0, .2, .5}, 20, 0, .031, 5, 1, 0, 10);
     open1d.advance(0);
-    check(open1d.balance().seconds == 0 && std::abs(open1d.balance().residual) < 1e-12,
+    check(open1d.balance().seconds == 0 &&
+              std::abs(open1d.balance().residual) < 1e-12,
           "Zero duration advance");
     open1d.advance(10);
     check(open1d.balance().rain == 0 && std::abs(open1d.balance().ocean) > 0 &&
@@ -76,7 +79,8 @@ int main() try {
     std::vector<Sample> allOcean(15 * 8, Sample{-3.f, 3.f, 0, 0});
     Flood openAll(allOcean, {0, .4, .6}, 50, 0, .031, 15, 8, 0, 20);
     openAll.advance(15);
-    check(openAll.balance().rain == 0 && std::abs(openAll.balance().ocean) > 0 &&
+    check(openAll.balance().rain == 0 &&
+              std::abs(openAll.balance().ocean) > 0 &&
               std::abs(openAll.balance().residual) < 1e-7,
           "All-ocean shore=0 balance");
 
@@ -84,17 +88,20 @@ int main() try {
         [&]() { Flood bad(closed1d, {}, -1, 0, .031, 5, 1, 1, 10); },
         "Negative storm rejected");
     checkThrowsInvalid(
-        [&]() { Flood bad(std::vector<Sample>(4), {}, 0, 0, .031, 4, 1, 1, 10); },
+        [&]() {
+          Flood bad(std::vector<Sample>(4), {}, 0, 0, .031, 4, 1, 1, 10);
+        },
         "nx < 5 rejected");
-    checkThrowsInvalid([&]() { land1d.advance(-1); }, "Negative duration rejected");
+    checkThrowsInvalid([&]() { land1d.advance(-1); },
+                       "Negative duration rejected");
     checkThrowsInvalid(
         [&]() { land1d.advance(std::numeric_limits<double>::quiet_NaN()); },
         "NaN duration rejected");
   }
 
   // Multi-band parallel large domain (256x240 = 61,440 cells): lake at rest,
-  // realistic sloped valley + river + coast storm/control balances, determinism,
-  // and split vs combined advance equivalence.
+  // realistic sloped valley + river + coast storm/control balances,
+  // determinism, and split vs combined advance equivalence.
   {
     constexpr int lnx = 256, lnz = 240, lshore = 160;
     constexpr double ldx = 50.0, larea = ldx * ldx;
@@ -167,9 +174,9 @@ int main() try {
             "Parallel control finite");
       check(ma[i].depth == float(wa[i].h), "Map depth synced with water");
       double expectedSpd =
-          wa[i].h > 1e-7 ? std::sqrt(wa[i].mx * wa[i].mx + wa[i].mz * wa[i].mz) /
-                               wa[i].h
-                         : 0.;
+          wa[i].h > 1e-7
+              ? std::sqrt(wa[i].mx * wa[i].mx + wa[i].mz * wa[i].mz) / wa[i].h
+              : 0.;
       check(std::abs(ma[i].discharge - float(expectedSpd)) <= 1e-5f,
             "Map speed synced with water");
       // Split advance clamps one intermediate dt at t=12s when CFL dt < 1s
