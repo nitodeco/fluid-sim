@@ -28,9 +28,10 @@ void seed(int id, vec2 p) {
   bed = max(bed, shoal(q - vec2(81, -47), vec2(45, 28)));
   bed = max(bed, shoal(q - vec2(-115, -122), vec2(77, 31)));
   bed += .13 * sin(q.x * .27 + q.y * .38) + .06 * cos(p.x * .63 - p.y * .2);
-  float swell = .56 * sin(.146 * p.y + .031 * p.x + .65 * cos(.042 * p.x)) +
-                .23 * sin(.251 * p.y - .066 * p.x) +
-                .12 * sin(.354 * p.y + .149 * p.x);
+  float swell =
+      .48 * sin(.146 * p.y + .031 * p.x + 1.18 * cos(.042 * p.x)) +
+      .16 * sin(.097 * p.x + .135 * p.y) + .08 * cos(.19 * p.x - .21 * p.y) +
+      .23 * sin(.251 * p.y - .066 * p.x) + .12 * sin(.354 * p.y + .149 * p.x);
   float eta = calm != 0 ? 0. : swell * smoothstep(0., 2., -bed);
   float depth = max(0., eta - bed);
   bottom[id] = vec2(bed, depth);
@@ -58,6 +59,13 @@ vec4 flux(ivec2 cell, ivec2 offset, vec4 a, float bed, vec2 u) {
 
 void evolve(int id, ivec2 cell, vec2 p) {
   vec4 a = water[id];
+  if (a.x == 0. && water[max(id - 1, 0)].x == 0. &&
+      water[min(id + 1, grid.w - 1)].x == 0. &&
+      water[max(id - grid.x, 0)].x == 0. &&
+      water[min(id + grid.x, grid.w - 1)].x == 0.) {
+    updated[id] = vec4(0);
+    return;
+  }
   float bed = bottom[id].x;
   vec2 u = a.yz / max(.001, a.x);
   vec4 delta =
@@ -82,7 +90,7 @@ void evolve(int id, ivec2 cell, vec2 p) {
   next.yz = next.x > .001 ? v * next.x : vec2(0);
   float breaking =
       smoothstep(.22, .85, speed * speed / max(.05, gravity * next.x));
-  next.w = clamp(next.w * (1. - dt * .66) + dt * 5. * breaking, 0., 1.) *
+  next.w = clamp(next.w * (1. - dt * .85) + dt * 2.8 * breaking, 0., 1.) *
            smoothstep(0., .025, next.x);
   updated[id] = next;
 }
