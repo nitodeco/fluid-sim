@@ -114,7 +114,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
       static_cast<uint32_t *>(device.mapMemory(surface, 0, VK_WHOLE_SIZE));
   int visible = 0;
   for (int i = 0; i < width * height; i++)
-    visible += pixels[4 * i + 1] > 0;
+    visible += pixels[6 * i + 1] > 0;
   device.unmapMemory(surface);
   auto colors =
       static_cast<unsigned char *>(device.mapMemory(image, 0, VK_WHOLE_SIZE));
@@ -217,11 +217,13 @@ void run(GLFWwindow *window, std::string_view mode) {
     images = device->getSwapchainImagesKHR(*swapchain);
   }
   int pixelCount = settings.screen[0] * settings.screen[1];
-  std::array buffers = {allocate(*device, gpu, count * sizeof(Particle)),
-                        allocate(*device, gpu, cellCount * 64),
-                        allocate(*device, gpu, pixelCount * 16),
-                        allocate(*device, gpu, pixelCount * 4),
-                        allocate(*device, gpu, cellCount * 16)};
+  std::array buffers = {
+      allocate(*device, gpu, count * sizeof(Particle)),
+      allocate(*device, gpu, cellCount * 64),
+      allocate(*device, gpu, pixelCount * 24),
+      allocate(*device, gpu, pixelCount * 4),
+      allocate(*device, gpu, cellCount * 16),
+      allocate(*device, gpu, (nx + ny) * (nz + ny) * sizeof(uint32_t))};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;

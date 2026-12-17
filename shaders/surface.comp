@@ -3,30 +3,49 @@
 struct Pixel {
   uint depth;
   uint backDepth;
-  float horizontal;
-  float smoothDepth;
+  vec2 horizontal;
+  vec2 surface;
 };
 layout(std430, binding = 2) buffer Pixels { Pixel pixels[]; };
 layout(std430, binding = 3) buffer Image { uint rgba[]; };
+layout(std430, binding = 5) buffer Light { uint columns[]; };
+const vec3 light = vec3(-0.4, 0.8, 0.3);
+int columnIndex(ivec2 cell) {
+  ivec2 size = grid.xz + grid.y;
+  cell = clamp(cell, ivec2(0), size - 1);
+  return cell.x + size.x * cell.y;
+}
+float shadow(vec2 position) {
+  vec2 coord = position + 0.5 * grid.y - 0.5;
+  ivec2 cell = ivec2(floor(coord));
+  vec2 f = fract(coord);
+  float lower = mix(float(columns[columnIndex(cell)]),
+                    float(columns[columnIndex(cell + ivec2(1, 0))]), f.x);
+  float upper = mix(float(columns[columnIndex(cell + ivec2(0, 1))]),
+                    float(columns[columnIndex(cell + ivec2(1, 1))]), f.x);
+  return 1 - exp(-0.023 * mix(lower, upper, f.y));
+}
 const float farPlane = 200;
 int indexOf(ivec2 pos) {
   pos = clamp(pos, ivec2(0), screen - 1);
   return pos.x + screen.x * pos.y;
 }
-float depthAt(ivec2 pos, bool vertical) {
+vec2 depthAt(ivec2 pos, bool vertical) {
   int id = indexOf(pos);
   return vertical ? pixels[id].horizontal
-                  : uintBitsToFloat(pixels[id].depth & 0xffffff00u);
+                  : vec2(uintBitsToFloat(pixels[id].depth & 0xffffff00u),
+                         float(pixels[id].depth & 255u) / 255);
 }
-float filterDepth(ivec2 pos, bool vertical) {
-  float center = depthAt(pos, vertical);
-  if (center == farPlane)
+vec2 filterDepth(ivec2 pos, bool vertical) {
+  vec2 center = depthAt(pos, vertical);
+  if (center.x == farPlane)
     return center;
-  float sum = 0, total = 0;
+  vec2 sum = vec2(0);
+  float total = 0;
   for (int step = -8; step <= 8; step++) {
-    float sampleZ =
+    vec2 sampleZ =
         depthAt(pos + (vertical ? ivec2(0, step) : ivec2(step, 0)), vertical);
-    float diff = sampleZ - center;
+    float diff = sampleZ.x - center.x;
     float weight = exp(-0.035 * step * step - 0.28 * diff * diff);
     sum += sampleZ * weight;
     total += weight;
@@ -34,8 +53,8 @@ float filterDepth(ivec2 pos, bool vertical) {
   return sum / total;
 }
 float slope(ivec2 pos, ivec2 offset, float center) {
-  float left = center - pixels[indexOf(pos - offset)].smoothDepth;
-  float right = pixels[indexOf(pos + offset)].smoothDepth - center;
+  float left = center - pixels[indexOf(pos - offset)].surface.x;
+  float right = pixels[indexOf(pos + offset)].surface.x - center;
   return abs(left) < abs(right) ? left : right;
 }
 vec3 environment(vec3 origin, vec3 ray) {
@@ -43,6 +62,9 @@ vec3 environment(vec3 origin, vec3 ray) {
                  smoothstep(-0.2, 0.85, ray.y));
   sky += vec3(3) *
          smoothstep(0.966, 0.98, dot(ray, normalize(vec3(-0.4, 0.8, -0.25))));
+  vec2 panel = abs(ray.xz / max(0.001, ray.y) - vec2(0.95, -0.5));
+  sky += vec3(3.2, 3.8, 4.0) *
+         (1 - smoothstep(0.93, 1.0, max(panel.x / 0.18, panel.y / 1.1)));
   if (ray.y >= -0.001)
     return sky;
   vec2 floorPos = (origin.xz + ray.xz * (1 - origin.y) / ray.y) -
@@ -55,7 +77,12 @@ vec3 environment(vec3 origin, vec3 ray) {
   if (border > 0)
     floorColor =
         border < 0.24 ? vec3(0.82, 0.91, 1) : vec3(0.027, 0.045, 0.075);
-  return mix(floorColor, sky, smoothstep(28, 85, length(floorPos)));
+  if (border > 0.24)
+    floorColor = mix(vec3(0.063, 0.092, 0.133), vec3(0.007, 0.013, 0.027),
+                     smoothstep(0, 28, border));
+  if (border < 18)
+    floorColor *= 1 - vec3(0.65, 0.43, 0.3) * shadow(floorPos + 0.5 * grid.xz);
+  return mix(floorColor, sky, smoothstep(43, 150, length(floorPos)));
 }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
@@ -65,7 +92,12 @@ void main() {
   float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
   if (pass == 1) {
-    if (id >= grid.w || particles[id].position.w == 0)
+    if (id >= grid.w)
+      return;
+    vec3 particle = particles[id].position.xyz;
+    vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
+    atomicAdd(columns[columnIndex(ivec2(projected + 0.5 * grid.y))], 1);
+    if (particles[id].position.w == 0)
       return;
     vec3 rel = particles[id].position.xyz - eye;
     float z = -dot(rel, back);
@@ -95,16 +127,18 @@ void main() {
   if (pass == 0) {
     pixels[id].depth = floatBitsToUint(farPlane);
     pixels[id].backDepth = 0;
+    if (id < (grid.x + grid.y) * (grid.z + grid.y))
+      columns[id] = 0;
   } else if (pass == 2)
     pixels[id].horizontal = filterDepth(pos, false);
   else if (pass == 3)
-    pixels[id].smoothDepth = filterDepth(pos, true);
+    pixels[id].surface = filterDepth(pos, true);
   else if (pass == 4) {
     vec2 uv = (vec2(pos) + 0.5 - center) / focal;
     vec3 direction = right * uv.x - up * uv.y - back;
     vec3 ray = normalize(direction);
-    float z = pixels[id].smoothDepth;
-    vec3 color = environment(eye, ray);
+    float z = pixels[id].surface.x;
+    vec3 color;
     if (z < farPlane - 1) {
       vec3 world = eye + direction * z;
       vec3 dx = right * z / focal + direction * slope(pos, ivec2(1, 0), z);
@@ -116,19 +150,20 @@ void main() {
       float fresnel =
           r * r + (1 - r * r) * pow(1 - clamp(dot(-ray, normal), 0, 1), 5);
       vec3 attenuation =
-          exp(-vec3(0.17, 0.047, 0.021) *
+          exp(-(absorption > 1 ? vec3(0.01, 0.026, 0.064)
+                               : vec3(0.17, 0.047, 0.021)) *
               max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * absorption);
-      color = mix(vec3(0.006, 0.12, 0.22), environment(world, transmission),
-                  attenuation);
+      color = mix(absorption > 1 ? vec3(0.26, 0.073, 0.009)
+                                 : vec3(0.006, 0.12, 0.22),
+                  environment(world, transmission), attenuation);
       color = mix(color, environment(world, reflection), fresnel);
-      float foam = float(pixels[id].depth & 255u) / 255;
-      float sun = clamp(dot(normal, normalize(vec3(-0.4, 0.8, 0.3))), 0, 1);
+      float foam = pixels[id].surface.y;
+      float sun = clamp(dot(normal, normalize(light)), 0, 1);
       color =
           mix(color, vec3(0.82, 0.94, 1) * (0.65 + 0.35 * sun), foam * 0.73);
-      color +=
-          vec3(1.7) *
-          pow(max(0, dot(reflection, normalize(vec3(-0.4, 0.8, 0.3)))), 90);
-    }
+      color += vec3(1.7) * pow(max(0, dot(reflection, normalize(light))), 90);
+    } else
+      color = environment(eye, ray);
     rgba[id] = packUnorm4x8(vec4(pow(color.bgr, vec3(1 / 2.2)), 1));
   }
 }
