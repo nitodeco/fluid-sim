@@ -62,9 +62,72 @@ void writeParticle(int id, Particle particle) {
             (coord.y >> 12) | (coord.z << 8) | (type << 28),
             packSnorm2x16(motion.xy), packSnorm2x16(motion.zw));
 }
+layout(std430, binding = 11) buffer SortedParticles {
+  uvec4 sortedParticles[];
+};
+void copyParticle(int from, int to) {
+  sortedParticles[to] = packedParticles[from];
+}
 #else
 layout(std430, binding = 0) buffer Particles { Particle particles[]; };
+layout(std430, binding = 11) buffer SortedParticles {
+  Particle sortedParticles[];
+};
 Particle readParticle(int id) { return particles[id]; }
 void writeParticle(int id, Particle particle) { particles[id] = particle; }
+void copyParticle(int from, int to) { sortedParticles[to] = particles[from]; }
 #endif
+// Particles are reordered by cell every frame. The identity follows each
+// particle so per-particle randomness stays stable. The second half is the
+// reordered copy.
+layout(std430, binding = 12) buffer Identities { uint identities[]; };
+// Per-cell counts, then the rank of every particle within its cell.
+layout(std430, binding = 13) buffer SortWorkspace { uint sortCounts[]; };
+// Particles are sorted by cell, so subgroup neighbors usually share a target.
+// Every lane of the subgroup must call these in uniform control flow. Each
+// group of valid lanes with the same key gets one leader, the lowest lane,
+// which receives the group total.
+struct Group {
+  bool leads;
+  uint leader;
+  uint rank;
+};
+Group groupKey(int key, bool valid, inout ivec4 value) {
+  Group group = Group(false, 0u, 0u);
+  ivec4 own = value;
+  bool pending = valid;
+  value = ivec4(0);
+  for (;;) {
+    uvec4 waiting = subgroupBallot(pending);
+    if (subgroupBallotBitCount(waiting) == 0u)
+      break;
+    uint leader = subgroupBallotFindLSB(waiting);
+    bool match = pending && key == subgroupShuffle(key, leader);
+    ivec4 total = subgroupAdd(match ? own : ivec4(0));
+    uint rank = subgroupBallotExclusiveBitCount(subgroupBallot(match));
+    if (match) {
+      group = Group(gl_SubgroupInvocationID == leader, leader, rank);
+      if (group.leads)
+        value = total;
+    }
+    pending = pending && !match;
+  }
+  return group;
+}
+uint groupMax(int key, bool valid, uint value) {
+  uint result = 0u;
+  bool pending = valid;
+  for (;;) {
+    uvec4 waiting = subgroupBallot(pending);
+    if (subgroupBallotBitCount(waiting) == 0u)
+      break;
+    uint leader = subgroupBallotFindLSB(waiting);
+    bool match = pending && key == subgroupShuffle(key, leader);
+    uint top = subgroupMax(match ? value : 0u);
+    if (match && gl_SubgroupInvocationID == leader)
+      result = top;
+    pending = pending && !match;
+  }
+  return result;
+}
 #include "valley.glsl"

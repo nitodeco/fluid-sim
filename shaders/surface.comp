@@ -1,4 +1,7 @@
 #version 450
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #include "common.glsl"
 struct Pixel {
   uint depth;
@@ -186,15 +189,24 @@ void main() {
     if (lane == 0)
       visibleCount = 0;
     barrier();
-    if (id < grid.w) {
-      vec4 particle = readParticle(id).position;
-      ivec3 cell = ivec3(particle.xyz);
-      atomicAdd(occupancy[cell.x + grid.x * (cell.y + grid.y * cell.z)], 1);
-      if (particle.w > 0.3)
-        atomicMax(heights[int(particle.x) + grid.x * int(particle.z)],
-                  floatBitsToUint(particle.y));
-      vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
-      atomicAdd(columns[columnIndex(ivec2(projected + 0.5 * grid.y))], 1);
+    bool valid = id < grid.w;
+    vec4 particle = readParticle(min(id, grid.w - 1)).position;
+    ivec3 cell = ivec3(particle.xyz);
+    int occupied = cell.x + grid.x * (cell.y + grid.y * cell.z);
+    ivec4 members = ivec4(1, 0, 0, 0);
+    if (groupKey(occupied, valid, members).leads)
+      atomicAdd(occupancy[occupied], uint(members.x));
+    int column = int(particle.x) + grid.x * int(particle.z);
+    bool surfaceParticle = valid && particle.w > 0.3;
+    uint top = groupMax(column, surfaceParticle, floatBitsToUint(particle.y));
+    if (top != 0u)
+      atomicMax(heights[column], top);
+    vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
+    int shade = columnIndex(ivec2(projected + 0.5 * grid.y));
+    members = ivec4(1, 0, 0, 0);
+    if (groupKey(shade, valid, members).leads)
+      atomicAdd(columns[shade], uint(members.x));
+    if (valid) {
       if (particle.w > 0)
         visibleIds[atomicAdd(visibleCount, 1)] = uint(id);
     }
@@ -203,6 +215,7 @@ void main() {
       return;
     id = int(visibleIds[lane]);
     Particle visible = readParticle(id);
+    uint identity = identities[id];
     vec3 rel = visible.position.xyz - eye;
     float z = -dot(rel, back);
     vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
@@ -210,15 +223,15 @@ void main() {
     float froth = visible.velocity.w;
     if (worldRadius < 0.3) {
       sprayDrop(point, z,
-                worldRadius * mix(0.4, 1.0, randomUnit(uint(id))) * focal / z);
+                worldRadius * mix(0.4, 1.0, randomUnit(identity)) * focal / z);
       return;
     }
     if (samplesPerCell > 80)
       worldRadius *= pow(80.0 / samplesPerCell, 1.0 / 3.0);
-    if (froth > 0.32 && id % max(8, samplesPerCell / 10) == 0) {
-      float seed = randomUnit(uint(id));
+    if (froth > 0.32 && identity % max(8, samplesPerCell / 10) == 0) {
+      float seed = randomUnit(identity);
       float age =
-          0.24 * fract(simulationSeconds / 0.24 + randomUnit(uint(id) + 2u));
+          0.24 * fract(simulationSeconds / 0.24 + randomUnit(identity + 2u));
       vec3 launch =
           vec3(cos(6.283185 * seed), 1.25, sin(6.283185 * seed)) * froth;
       vec3 offset = (launch - vec3(0, 4.905 * age, 0)) * age / cellMeters;
@@ -226,7 +239,7 @@ void main() {
       float depth = -dot(drop, back);
       vec2 projected =
           center + vec2(dot(drop, right), -dot(drop, up)) * focal / depth;
-      float radiusMeters = mix(0.0005, 0.0016, randomUnit(uint(id) + 1u));
+      float radiusMeters = mix(0.0005, 0.0016, randomUnit(identity + 1u));
       sprayDrop(projected, depth,
                 radiusMeters * focal / (cellMeters * depth) *
                     (1 - smoothstep(0.16, 0.24, age)));

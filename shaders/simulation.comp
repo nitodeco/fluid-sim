@@ -1,5 +1,8 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #include "common.glsl"
 struct Cell {
   ivec4 momentum;
@@ -43,7 +46,7 @@ vec3 samplePoint(uint id) {
   return vec3(h >> 8) / 16777216.0;
 }
 void seedValley(int id, bool inlet) {
-  vec3 r = samplePoint(uint(id) + 1u);
+  vec3 r = samplePoint(identities[id] + 1u);
   bool reservoir = scene == damScene;
   float x = 1.3 + r.x * (inlet ? 1.6 : (reservoir ? 44.4 : 116.5));
   float z = bend(x) + (r.z - 0.5) * 12;
@@ -85,17 +88,9 @@ void transfer(int id, bool scatter) {
   Particle particle = readParticle(id);
   vec3 pos = particle.position.xyz;
   vec3 velocity = particle.velocity.xyz;
-  if (scatter)
+  if (scatter && samplesPerCell <= 8)
     atomicAdd(cells[indexOf(ivec3(pos))].weights.w, 1);
   if (samplesPerCell > 8) {
-    if (scatter) {
-      int cell = indexOf(ivec3(pos));
-      ivec3 momentum = ivec3(round(velocity * momentumScale()));
-      atomicAdd(cells[cell].momentum.x, momentum.x);
-      atomicAdd(cells[cell].momentum.y, momentum.y);
-      atomicAdd(cells[cell].momentum.z, momentum.z);
-      return;
-    }
     velocity = gatherDense(pos, velocity);
   } else {
     [[unroll]] for (int axis = 0; axis < 3; axis++) {
@@ -186,7 +181,7 @@ void transfer(int id, bool scatter) {
     float impact = length(mix(vec3(0), velocity, collision));
     foam = max(foam, aeration * smoothstep(1.4, 6.5, impact * cellMeters));
     if ((collision.x || collision.z) && !collision.y) {
-      float scatterFactor = fract(float(id) * 0.618034);
+      float scatterFactor = fract(float(identities[id]) * 0.618034);
       velocity.y += aeration * impact * 0.58 * scatterFactor * scatterFactor;
     }
   }
@@ -209,8 +204,65 @@ float fillAt(ivec3 pos) {
              (1.0 / samplesPerCell) *
                  cells[indexOf(clamp(pos, ivec3(1), grid.xyz - 2))].weights.w);
 }
+int particleCell(int id) {
+  return indexOf(ivec3(readParticle(id).position.xyz));
+}
+shared uint chunkTotals[gl_WorkGroupSize.x];
+void sortParticles(int id) {
+  int cellCount = grid.x * grid.y * grid.z;
+  if (pass == 10) {
+    if (id < cellCount)
+      sortCounts[id] = 0;
+  } else if (pass == 11) {
+    bool valid = id < grid.w;
+    int cell = particleCell(min(id, grid.w - 1));
+    ivec4 members = ivec4(1, 0, 0, 0);
+    Group group = groupKey(cell, valid, members);
+    uint base = 0u;
+    if (group.leads)
+      base = atomicAdd(sortCounts[cell], uint(members.x));
+    base = subgroupShuffle(base, group.leader);
+    if (valid)
+      sortCounts[cellCount + id] = base + group.rank;
+  } else if (pass == 12) {
+    // One workgroup turns the counts into offsets in contiguous chunks.
+    uint lane = gl_LocalInvocationIndex;
+    int chunk =
+        (cellCount + int(gl_WorkGroupSize.x) - 1) / int(gl_WorkGroupSize.x);
+    int begin = min(cellCount, int(lane) * chunk);
+    int end = min(cellCount, begin + chunk);
+    uint sum = 0;
+    for (int cell = begin; cell < end; cell++)
+      sum += sortCounts[cell];
+    chunkTotals[lane] = sum;
+    barrier();
+    if (lane == 0) {
+      uint running = 0;
+      for (uint chunkIndex = 0; chunkIndex < gl_WorkGroupSize.x; chunkIndex++) {
+        uint total = chunkTotals[chunkIndex];
+        chunkTotals[chunkIndex] = running;
+        running += total;
+      }
+    }
+    barrier();
+    uint running = chunkTotals[lane];
+    for (int cell = begin; cell < end; cell++) {
+      uint total = sortCounts[cell];
+      sortCounts[cell] = running;
+      running += total;
+    }
+  } else if (pass == 13 && id < grid.w) {
+    int target = int(sortCounts[particleCell(id)] + sortCounts[cellCount + id]);
+    copyParticle(id, target);
+    identities[grid.w + target] = identities[id];
+  }
+}
 void main() {
   int id = int(gl_GlobalInvocationID.x);
+  if (pass >= 10) {
+    sortParticles(id);
+    return;
+  }
   if (pass == 9) {
     if (id == 0) {
       outflow = 0;
@@ -219,9 +271,14 @@ void main() {
     }
     if (id >= grid.w)
       return;
+    identities[id] = uint(id);
     if (scene != 0)
       seedValley(id, false);
     else {
+#ifndef PACKED_PARTICLES
+      // The unpacked tank is filled on the host.
+      return;
+#endif
       ivec3 spacing = samplesPerCell == 8000  ? ivec3(20)
                       : samplesPerCell == 800 ? ivec3(10, 10, 8)
                       : samplesPerCell == 120
@@ -236,6 +293,19 @@ void main() {
           any(equal(index, ivec3(0))) || any(equal(index, size - 1));
       writeParticle(
           id, Particle(vec4(pos, exterior ? surfaceRadius() : 0), vec4(0)));
+    }
+    return;
+  }
+  if (pass == 1 && samplesPerCell > 8) {
+    bool valid = id < grid.w;
+    Particle particle = readParticle(min(id, grid.w - 1));
+    int cell = indexOf(ivec3(particle.position.xyz));
+    ivec4 total = ivec4(round(particle.velocity.xyz * momentumScale()), 1);
+    if (groupKey(cell, valid, total).leads) {
+      atomicAdd(cells[cell].weights.w, total.w);
+      atomicAdd(cells[cell].momentum.x, total.x);
+      atomicAdd(cells[cell].momentum.y, total.y);
+      atomicAdd(cells[cell].momentum.z, total.z);
     }
     return;
   }

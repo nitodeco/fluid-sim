@@ -6,6 +6,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <random>
 #include <string_view>
 #include <vector>
@@ -57,11 +58,11 @@ struct BufferAllocation {
   UniqueBuffer buffer;
 };
 BufferAllocation allocate(Device device, PhysicalDevice gpu, size_t bytes) {
-  auto buffer =
-      device.createBufferUnique({{},
-                                 bytes,
-                                 BufferUsageFlagBits::eStorageBuffer |
-                                     BufferUsageFlagBits::eTransferSrc});
+  auto buffer = device.createBufferUnique(
+      {{},
+       bytes,
+       BufferUsageFlagBits::eStorageBuffer | BufferUsageFlagBits::eTransferSrc |
+           BufferUsageFlagBits::eTransferDst});
   auto req = device.getBufferMemoryRequirements(*buffer);
   auto props = gpu.getMemoryProperties();
   auto flags = MemoryPropertyFlagBits::eHostVisible |
@@ -285,12 +286,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       valley ? (scene == Scene::Dam ? 7040 : 6264) : baseCount / 8;
   const int count = volumeCells * samples;
   Scene nextScene = scene;
-  bool initialize = valley || settings.packed();
+  bool initialize = true;
   Settings cachedView;
   constexpr int stepRate = 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
-             breakdown = mode == "--breakdown";
+             breakdown = mode == "--breakdown",
+             gpuProfile = mode == "--gpu-profile";
   std::vector<const char *> extensions = {
       VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
   if (window) {
@@ -401,7 +403,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
       allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
       allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
-      allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0))};
+      allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0)),
+      allocate(*device, gpu, particleBytes),
+      allocate(*device, gpu, 2 * count * sizeof(uint32_t)),
+      allocate(*device, gpu, (cellCount + count) * sizeof(uint32_t))};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;
@@ -441,6 +446,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   std::vector<UniqueSemaphore> finished;
   for (size_t i = 0; i < images.size(); i++)
     finished.push_back(device->createSemaphoreUnique({}));
+  constexpr uint32_t maxQueries = 1024;
+  auto queries =
+      device->createQueryPoolUnique({{}, QueryType::eTimestamp, maxQueries});
+  std::vector<std::string> queryLabels;
+  std::map<std::string, double> gpuCost;
   reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
@@ -519,7 +529,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       spaceHeld = spaceDown;
       if (glfwGetKey(window, GLFW_KEY_R)) {
         queue.waitIdle();
-        initialize = valley || settings.packed();
+        initialize = true;
         settings.gateOpen = gate;
         steps = 0;
         reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
@@ -572,15 +582,25 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     device->resetFences(fence);
     cmd.begin(
         CommandBufferBeginInfo{CommandBufferUsageFlagBits::eOneTimeSubmit});
-    cmd.pipelineBarrier(PipelineStageFlagBits::eTransfer |
-                            PipelineStageFlagBits::eComputeShader,
-                        PipelineStageFlagBits::eComputeShader, {},
-                        MemoryBarrier(AccessFlagBits::eShaderWrite,
-                                      AccessFlagBits::eShaderRead |
-                                          AccessFlagBits::eShaderWrite),
-                        {}, {});
+    cmd.pipelineBarrier(
+        PipelineStageFlagBits::eTransfer |
+            PipelineStageFlagBits::eComputeShader,
+        PipelineStageFlagBits::eTransfer |
+            PipelineStageFlagBits::eComputeShader,
+        {},
+        MemoryBarrier(
+            AccessFlagBits::eShaderWrite | AccessFlagBits::eTransferWrite,
+            AccessFlagBits::eShaderRead | AccessFlagBits::eShaderWrite |
+                AccessFlagBits::eTransferRead | AccessFlagBits::eTransferWrite),
+        {}, {});
     cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0, set,
                            {});
+    std::string currentPipeline = "sim";
+    if (gpuProfile) {
+      queryLabels.clear();
+      cmd.resetQueryPool(*queries, 0, maxQueries);
+      cmd.writeTimestamp(PipelineStageFlagBits::eBottomOfPipe, *queries, 0);
+    }
     auto splitStart = frameStart;
     auto measure = [&](int section) {
       if (!breakdown)
@@ -603,6 +623,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       settings.pass = pass;
       cmd.pushConstants(*pipelineLayout, stage, 0, sizeof(settings), &settings);
       cmd.dispatch((items + 127) / 128, 1, 1);
+      if (gpuProfile) {
+        queryLabels.push_back(currentPipeline + ":" + std::to_string(pass));
+        cmd.writeTimestamp(PipelineStageFlagBits::eBottomOfPipe, *queries,
+                           queryLabels.size());
+      }
       cmd.pipelineBarrier(compute, compute, {},
                           MemoryBarrier(AccessFlagBits::eShaderWrite,
                                         AccessFlagBits::eShaderRead |
@@ -633,6 +658,25 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
                           : steps < 2 * stepRate                    ? 0.25f
                                                                     : 1.f;
+    if (stepCount > 0) {
+      for (int pass = 10; pass < 14; pass++)
+        dispatch(pass, pass == 10 ? cellCount : pass == 12 ? 128 : count);
+      cmd.pipelineBarrier(compute, transfer, {},
+                          MemoryBarrier(AccessFlagBits::eShaderWrite,
+                                        AccessFlagBits::eTransferRead |
+                                            AccessFlagBits::eTransferWrite),
+                          {}, {});
+      cmd.copyBuffer(*buffers[11].buffer, *buffers[0].buffer,
+                     BufferCopy(0, 0, particleBytes));
+      cmd.copyBuffer(
+          *buffers[12].buffer, *buffers[12].buffer,
+          BufferCopy(count * sizeof(uint32_t), 0, count * sizeof(uint32_t)));
+      cmd.pipelineBarrier(transfer, compute, {},
+                          MemoryBarrier(AccessFlagBits::eTransferWrite,
+                                        AccessFlagBits::eShaderRead |
+                                            AccessFlagBits::eShaderWrite),
+                          {}, {});
+    }
     for (int substep = 0; substep < stepCount; substep++) {
       dispatch(0, cellCount);
       dispatch(1, count);
@@ -642,11 +686,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       dispatch(4, cellCount);
       dispatch(3, cellCount);
       cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
+      currentPipeline = "pressure";
       for (int i = 0; i < pressureIterations; i++) {
         dispatch(0, cellCount / 2);
         dispatch(1, cellCount / 2);
       }
       cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
+      currentPipeline = "sim";
       dispatch(5, cellCount);
       if (dense)
         dispatch(8, cellCount);
@@ -665,6 +711,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     cachedView = settings;
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+    currentPipeline = "render";
     if (refreshTerrain) {
       int stride = settings.terrainStride;
       dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
@@ -731,6 +778,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       if (pinned > count / 1000)
         throw std::runtime_error("Water stuck to ceiling");
     }
+    if (gpuProfile) {
+      queue.waitIdle();
+      std::vector<uint64_t> stamps(queryLabels.size() + 1);
+      if (device->getQueryPoolResults(
+              *queries, 0, stamps.size(), stamps.size() * sizeof(uint64_t),
+              stamps.data(), sizeof(uint64_t),
+              QueryResultFlagBits::e64 | QueryResultFlagBits::eWait) !=
+          Result::eSuccess)
+        throw std::runtime_error("Timestamp query failed");
+      for (size_t i = 0; i < queryLabels.size(); i++)
+        gpuCost[queryLabels[i]] += (stamps[i + 1] - stamps[i]) * 1e-6;
+    }
     slot = (slot + 1) % slots;
     if (breakdown)
       queue.waitIdle();
@@ -744,6 +803,14 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                             .count());
   }
   queue.waitIdle();
+  if (gpuProfile && !timings.empty()) {
+    double total = 0;
+    for (const auto &[label, duration] : gpuCost) {
+      std::cout << label << " " << duration / timings.size() << " ms\n";
+      total += duration;
+    }
+    std::cout << "GPU total " << total / timings.size() << " ms per frame\n";
+  }
   if (!timings.empty()) {
     if (breakdown) {
       std::cout << "Split submissions (ms incl. synchronization): physics, "
@@ -830,7 +897,8 @@ int main(int argc, char **argv) try {
   if (mode == "--gate-cycle")
     scene = Scene::Dam;
   if (mode == "--sample" || mode == "--gate-cycle" || mode == "--benchmark" ||
-      mode == "--breakdown" || mode == "--oil" || mode == "--settle") {
+      mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
+      mode == "--settle") {
     run(nullptr, mode, samples, scene, gate);
     return 0;
   }
