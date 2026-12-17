@@ -36,7 +36,9 @@ add_test(NAME high_tank COMMAND fluid --high --sample)
 add_test(NAME ultra_river COMMAND fluid --ultra --river --sample)
 add_test(NAME bay_flow COMMAND fluid --bay --settle)
 add_test(NAME bay_rest COMMAND fluid --bay-rest)
-set(fluid_tests bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
+add_test(NAME ultra_bay COMMAND fluid --bay --ultra --sample)
+set_tests_properties(bay_flow bay_rest ultra_bay PROPERTIES RESOURCE_LOCK bay_image)
+set(fluid_tests ultra_bay bay_rest bay_flow high_tank ultra_river dam_break oil settle light_water light_oil light_settle
   river_flow dam_closed dam_partial gate_cycle)
 set_tests_properties(dam_closed gate_cycle PROPERTIES RESOURCE_LOCK dam_image)
 if(APPLE)

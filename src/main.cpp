@@ -268,13 +268,17 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
   auto terrain =
       static_cast<const float *>(device.mapMemory(bed, 0, VK_WHOLE_SIZE));
   double initial = 0, total = 0, energy = 0;
+  int flooded = 0, exposed = 0;
   float peak = 0;
   for (int id = 0; id < settings.cells(); ++id) {
     float h = state[4 * id], mx = state[4 * id + 1], mz = state[4 * id + 2],
           foam = state[4 * id + 3];
     if (!(h >= 0 && h < 30 && foam >= 0 && foam <= 1 && std::isfinite(mx + mz)))
       throw std::runtime_error("Invalid bay state");
-    initial += terrain[2 * id + 1];
+    const float startDepth = terrain[2 * id + 1];
+    flooded += startDepth == 0 && h > .02f;
+    exposed += startDepth > .02f && h < .001f;
+    initial += startDepth;
     total += h;
     energy += (mx * mx + mz * mz) / std::max(0.001f, h);
     peak = std::max(peak, h);
@@ -285,6 +289,11 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
             << " m3, relative drift " << std::abs(total / initial - 1)
             << ", RMS speed " << std::sqrt(energy / total)
             << " m/s, peak depth " << peak << " m\n";
+  std::cout << "Newly flooded cells " << flooded << ", exposed cells "
+            << exposed << "\n";
+  if (settings.simulationSeconds >= 9.f && !settings.calm &&
+      (!flooded || !exposed))
+    throw std::runtime_error("Shoreline failed to advance and retreat");
   if (!(initial > 0 && std::abs(total / initial - 1) < 0.0001 &&
         (settings.calm ? energy / total < 1e-10 : energy / total > 1e-6)))
     throw std::runtime_error("Bay conservation check failed");
@@ -560,11 +569,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto titleStart = start;
   int titleFrames = 0;
   const bool gateCycle = mode == "--gate-cycle";
-  const int frameLimit = mode == "--sample"   ? 3
-                         : profile            ? 180
-                         : mode == "--settle" ? 300
-                         : gateCycle          ? 120
-                                              : 30;
+  const int frameLimit = mode == "--bay-endurance" ? 1800
+                         : mode == "--sample"      ? 3
+                         : profile                 ? 180
+                         : mode == "--settle"      ? 300
+                         : gateCycle               ? 120
+                                                   : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * stepsPerFrame) &&
                       (!replay || steps < 10 * stepRate)
@@ -1009,6 +1019,7 @@ int main(int argc, char **argv) try {
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
              "  Bay grid spacing in metres: 0.5 --light, 1/3 default, 0.25 "
              "--high. --ultra spans 1280 x 512 m at 0.25 m.\n"
+             "  --bay-endurance runs a minute of simulated coastal flow.\n"
              "  Default particles per cell: tank 100, river 160, dam 120.\n"
              "  --light 8, --dense 80, --fine 160, --high 800, --ultra 8000.\n"
              "  High and ultra prioritize density over frame rate.\n"
@@ -1048,11 +1059,12 @@ int main(int argc, char **argv) try {
   }
   if (mode == "--gate-cycle")
     scene = Scene::Dam;
-  if (mode == "--bay-rest")
+  if (mode == "--bay-rest" || mode == "--bay-endurance")
     scene = Scene::Bay;
-  if (mode == "--bay-rest" || mode == "--sample" || mode == "--gate-cycle" ||
-      mode == "--benchmark" || mode == "--breakdown" ||
-      mode == "--gpu-profile" || mode == "--oil" || mode == "--settle") {
+  if (mode == "--bay-endurance" || mode == "--bay-rest" || mode == "--sample" ||
+      mode == "--gate-cycle" || mode == "--benchmark" ||
+      mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
+      mode == "--settle") {
     run(nullptr, mode, samples, scene, gate);
     return 0;
   }
