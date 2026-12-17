@@ -27,6 +27,9 @@ float shadow(vec2 position) {
                     float(columns[columnIndex(cell + ivec2(1, 1))]), f.x);
   return 1 - exp(-0.23 * cellMeters * mix(lower, upper, f.y));
 }
+// The low byte follows the nearest depth through atomicMin.
+const uint sprayFlag = 128u;
+const uint foamMask = 127u;
 const float farPlane = 200;
 int indexOf(ivec2 pos) {
   pos = clamp(pos, ivec2(0), screen - 1);
@@ -36,11 +39,11 @@ vec2 depthAt(ivec2 pos, bool vertical) {
   int id = indexOf(pos);
   return vertical ? pixels[id].horizontal
                   : vec2(uintBitsToFloat(pixels[id].depth & 0xffffff00u),
-                         float(pixels[id].depth & 255u) / 255);
+                         float(pixels[id].depth & foamMask) / float(foamMask));
 }
 vec2 filterDepth(ivec2 pos, bool vertical) {
   vec2 center = depthAt(pos, vertical);
-  if (center.x == farPlane)
+  if (center.x == farPlane || (pixels[indexOf(pos)].depth & sprayFlag) != 0)
     return center;
   vec2 sum = vec2(0);
   float total = 0;
@@ -133,8 +136,12 @@ void main() {
     float z = -dot(rel, back);
     vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
     float worldRadius = particles[id].position.w;
+    bool detached = worldRadius < 0.3;
+    if (detached)
+      worldRadius *= mix(0.52, 1.08, fract(float(id) * 0.75487766));
     float radius = worldRadius * focal / z;
-    uint foam = uint(255 * particles[id].velocity.w);
+    uint foam = uint(float(foamMask) * particles[id].velocity.w) |
+                (detached ? sprayFlag : 0u);
     int range = int(ceil(radius));
     for (int y = -range; y <= range; y++)
       for (int x = -range; x <= range; x++) {
@@ -193,10 +200,15 @@ void main() {
                                  : vec3(0.006, 0.12, 0.22),
                   environment(world, transmission), attenuation);
       color = mix(color, environment(world, reflection), fresnel);
-      float foam = pixels[id].surface.y;
+      bool detached = (pixels[id].depth & sprayFlag) != 0;
+      float foam = pixels[id].surface.y * (detached ? 0.34 : 1.0);
       float sun = clamp(dot(normal, normalize(light)), 0, 1);
       color =
           mix(color, vec3(0.82, 0.94, 1) * (0.65 + 0.35 * sun), foam * 0.73);
+      if (detached) {
+        float rim = 1 - clamp(dot(normal, -ray), 0, 1);
+        color += vec3(0.35, 0.54, 0.72) * rim * rim + vec3(1.6) * pow(sun, 18);
+      }
       color += vec3(1.7) * pow(max(0, dot(reflection, normalize(light))), 90);
     } else
       color = environment(eye, ray);
