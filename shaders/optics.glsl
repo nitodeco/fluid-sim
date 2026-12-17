@@ -200,13 +200,14 @@ vec3 outgoing(vec3 p, vec3 ray, vec3 outward) {
   vec3 through = refract(ray, -outward, refractiveIndex);
   return mix(environment(p, through), reflected, reflectance);
 }
-vec3 transmit(vec3 entry, vec3 ray, vec3 normal) {
-  vec3 p = clamp(entry, vec3(1.001), vec3(grid.xyz) - 1.001);
+// Marches a ray inside the liquid to its first liquid-to-air crossing or the
+// domain boundary. Returns the path length and the outward normal.
+float marchLiquid(vec3 p, vec3 ray, out vec3 outward, out bool floorHit) {
   vec3 plane = mix(vec3(1), vec3(grid.xyz) - 1, greaterThan(ray, vec3(0)));
   vec3 travel = abs(plane - p) / max(abs(ray), vec3(0.00001));
   float path = min(travel.x, min(travel.y, travel.z));
-  vec3 outward = sign(ray) * step(travel, vec3(path));
-  bool floorHit = outward.y < 0;
+  outward = sign(ray) * step(travel, vec3(path));
+  floorHit = outward.y < 0;
   // Locate the first liquid-to-air crossing, including gaps below a crest.
   const float iso = 0.25;
   float stride = clamp(path / 12, 0.5, 1.4);
@@ -231,13 +232,69 @@ vec3 transmit(vec3 entry, vec3 ray, vec3 normal) {
                            fill(point - d.yzx) - fill(point + d.yzx));
       outward = dot(gradient, ray) > 0.001 ? normalize(gradient) : ray;
       floorHit = false;
+      // The tank's glass panes are flat. A pane between water and air
+      // refracts like a direct water-air interface, so only its normal is
+      // needed; the fill gradient there is a staircase.
+      if (scene == fillScene && point.y < 28.) {
+        if (point.x > 43.2 && ray.x > 0. && bore(point) > 0.)
+          outward = vec3(1, 0, 0);
+        else if (point.x < 1.8 && ray.x < 0.)
+          outward = vec3(-1, 0, 0);
+        else if (point.z < 1.8 && ray.z < 0.)
+          outward = vec3(0, 0, -1);
+        else if (point.z > 22.2 && ray.z > 0.)
+          outward = vec3(0, 0, 1);
+      }
       break;
     }
     previous = t;
   }
-  vec3 hit = p + path * ray;
-  vec3 source =
-      floorHit ? floorLight(hit.xz) : outgoing(hit, ray, normalize(outward));
+  return path;
+}
+vec3 waterExtinction() {
+  if (scene == fillScene)
+    return vec3(.52, .20, .12);
+  return absorption > 1 ? vec3(0.11, 0.39, 1.0) * absorption
+                        : vec3(1.63, 0.62, 0.32);
+}
+vec3 transmit(vec3 entry, vec3 ray, vec3 normal) {
+  vec3 p = clamp(entry, vec3(1.001), vec3(grid.xyz) - 1.001);
   float lighting = 0.48 + 0.52 * max(0.0, dot(keyDirection, normal));
-  return attenuate(source, path, lighting);
+  vec3 scatter =
+      absorption > 1 ? vec3(0.18, 0.042, 0.003) : vec3(0.002, 0.045, 0.085);
+  // Follow light reflected inside the water, including total internal
+  // reflection at the free surface and the glass, for up to two bounces.
+  vec3 radiance = vec3(0), throughput = vec3(1);
+  int bounces = scene == fillScene ? 3 : 1;
+  for (int bounce = 0; bounce < bounces; bounce++) {
+    vec3 outward;
+    bool floorHit;
+    float path = marchLiquid(p, ray, outward, floorHit);
+    vec3 transmittance = exp(-waterExtinction() * (path * cellMeters));
+    radiance += throughput * scatter * lighting * (1. - transmittance);
+    throughput *= transmittance;
+    vec3 hit = p + path * ray;
+    if (floorHit) {
+      radiance += throughput * floorLight(hit.xz);
+      break;
+    }
+    outward = normalize(outward);
+    float reflectance =
+        fresnel(clamp(dot(ray, outward), 0, 1), refractiveIndex);
+    if (reflectance < 1.)
+      radiance += throughput * (1. - reflectance) *
+                  environment(hit, refract(ray, -outward, refractiveIndex));
+    vec3 bounceRay = reflect(ray, outward);
+    if (bounce == bounces - 1 || reflectance < .05) {
+      float floorPath =
+          bounceRay.y < -0.001 ? clamp((1 - hit.y) / bounceRay.y, 0, 45) : 14;
+      radiance += throughput * reflectance *
+                  attenuate(environment(hit, bounceRay), floorPath, .65);
+      break;
+    }
+    throughput *= reflectance;
+    ray = bounceRay;
+    p = clamp(hit - outward * .35, vec3(1.001), vec3(grid.xyz) - 1.001);
+  }
+  return radiance;
 }

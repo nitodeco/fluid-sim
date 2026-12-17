@@ -195,6 +195,17 @@ void main() {
     buildKernel(id);
     return;
   }
+  if (pass == 11) {
+    // Deposit each submerged parcel's optical depth across one cell.
+    if (id >= bubbleSlots || bubbles[id].point.w <= 0.)
+      return;
+    vec4 point = bubbles[id].point, shape = bubbles[id].shape;
+    ivec3 cell = ivec3(point.xyz);
+    atomicAdd(bubbleOpticalDepth[cell.x + grid.x * (cell.y + grid.y * cell.z)],
+              uint(1000. * shape.y * 1.570796 * shape.x * shape.x /
+                   (cellMeters * cellMeters)));
+    return;
+  }
   if (pass == 10) {
     // Bubble parcels. Submerged parcels add optical depth from their
     // extinction cross-section, twice the geometric area for bubbles much
@@ -219,6 +230,22 @@ void main() {
         shape.y * 1.570796 * shape.x * shape.x /
         (pixelMeters * pixelMeters * 6.283185 * spread * spread);
     uint underwater = uint(hazeOffset() + screen.x * screen.y);
+    // Single scattering: key light reaching the parcel through the water and
+    // the bubbles above it.
+    float bubblesAbove = 0, waterAbove = 0;
+    for (int k = 1; k <= 14; k++) {
+      vec3 probe = point.xyz + keyDirection * (float(k) - .5);
+      if (any(lessThan(probe, vec3(1))) ||
+          any(greaterThanEqual(probe, vec3(grid.xyz) - 1.)))
+        break;
+      ivec3 cell = ivec3(probe);
+      bubblesAbove +=
+          float(bubbleOpticalDepth[cell.x +
+                                   grid.x * (cell.y + grid.y * cell.z)]) /
+          1000.;
+      waterAbove += fill(probe);
+    }
+    float lit = exp(-bubblesAbove - .2 * waterAbove * cellMeters);
     for (int y = -extent; y <= extent; y++)
       for (int x = -extent; x <= extent; x++) {
         ivec2 pixel = ivec2(projected) + ivec2(x, y);
@@ -232,10 +259,12 @@ void main() {
           if (squared <= spread * spread)
             atomicMin(pixels[indexOf(pixel)].spray,
                       (floatBitsToUint(depth - .2) & 0xffffff00u) | 60u);
-        } else
-          atomicAdd(columns[underwater + indexOf(pixel)],
-                    uint(1000. * opticalDepth *
-                         exp(-.5 * squared / (spread * spread))));
+        } else {
+          float share = opticalDepth * exp(-.5 * squared / (spread * spread));
+          atomicAdd(columns[underwater + indexOf(pixel)], uint(1000. * share));
+          atomicAdd(columns[underwater + screen.x * screen.y + indexOf(pixel)],
+                    uint(1000. * share * lit));
+        }
       }
     return;
   }
@@ -396,6 +425,9 @@ void main() {
       columns[hazeOffset() + id] = 0;
 #ifdef FILL_TANK
     columns[hazeOffset() + screen.x * screen.y + id] = 0;
+    columns[hazeOffset() + 2 * screen.x * screen.y + id] = 0;
+    if (id < grid.x * grid.y * grid.z)
+      bubbleOpticalDepth[id] = 0;
 #endif
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
@@ -466,9 +498,14 @@ void main() {
 #ifdef FILL_TANK
       float bubbleDepth =
           float(columns[hazeOffset() + screen.x * screen.y + id]) / 1000.;
-      // Bubbles scatter the light already in the water, tinted by it.
-      color = mix(color, mix(color, vec3(.74, .87, .95), .75),
-                  1. - exp(-bubbleDepth));
+      float litDepth =
+          float(columns[hazeOffset() + 2 * screen.x * screen.y + id]) / 1000.;
+      // Bubbles scatter the key light that reaches them plus diffuse light
+      // from the room, both tinted by the surrounding water.
+      vec3 scattered = vec3(.08, .13, .17) + keyRadiance * vec3(.62, .8, .88) *
+                                                 litDepth /
+                                                 max(bubbleDepth, 1e-4);
+      color = mix(color, scattered, 1. - exp(-bubbleDepth));
 #endif
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);

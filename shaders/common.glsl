@@ -96,6 +96,8 @@ const float momentScale = 1024.;
 // Per-cell anisotropic kernel for surface particles: six half-precision
 // entries of the unit-volume ellipsoid matrix and its longest semi-axis.
 layout(std430, binding = 20) buffer Ellipsoids { uvec4 ellipsoids[]; };
+// Bubble optical depth per cell traversal, in thousandths.
+layout(std430, binding = 21) buffer BubbleOptics { uint bubbleOpticalDepth[]; };
 layout(std430, binding = 18) buffer Bubbles {
   BubbleLedger bubbleLedger;
   Bubble bubbles[];
