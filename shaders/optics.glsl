@@ -57,7 +57,7 @@ vec3 environment(vec3 origin, vec3 ray) {
     return sky(ray);
   float distanceToFloor = max(0.0, (1 - origin.y) / ray.y);
   vec2 point = origin.xz + ray.xz * distanceToFloor;
-  return mix(floorLight(point), vec3(0.009, 0.016, 0.029),
+  return mix(floorLight(point), vec3(0.012, 0.022, 0.04),
              smoothstep(42, 180, length(point - 0.5 * grid.xz)));
 }
 float specularKey(vec3 normal, vec3 view, float roughness) {
@@ -79,4 +79,90 @@ vec3 displayColor(vec3 radiance) {
   vec3 x = max(radiance, vec3(0));
   vec3 mapped = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
   return pow(clamp(mapped, 0, 1), vec3(1 / 2.2));
+}
+
+layout(std430, binding = 9) buffer OpticalGrid { uint occupancy[]; };
+float densityAt(int cell) {
+  return min(1.0, float(occupancy[cell]) / samplesPerCell);
+}
+float fill(vec3 p) {
+  vec3 coord = clamp(p - 0.5, vec3(0), vec3(grid.xyz) - 1.001);
+  ivec3 cell = ivec3(coord);
+  int stride = grid.x * grid.y;
+  int i = cell.x + cell.y * grid.x + cell.z * stride;
+  vec3 f = fract(coord);
+  return mix(mix(mix(densityAt(i), densityAt(i + 1), f.x),
+                 mix(densityAt(i + grid.x), densityAt(i + grid.x + 1), f.x),
+                 f.y),
+             mix(mix(densityAt(i + stride), densityAt(i + stride + 1), f.x),
+                 mix(densityAt(i + stride + grid.x),
+                     densityAt(i + stride + grid.x + 1), f.x),
+                 f.y),
+             f.z);
+}
+vec3 attenuate(vec3 source, float path, float lighting) {
+  vec3 extinction = absorption > 1 ? vec3(0.11, 0.39, 1.0) * absorption
+                                   : vec3(1.63, 0.62, 0.32);
+  vec3 scatter =
+      absorption > 1 ? vec3(0.18, 0.042, 0.003) : vec3(0.002, 0.045, 0.085);
+  return mix(scatter * lighting, source,
+             exp(-extinction * (path * cellMeters)));
+}
+vec3 outgoing(vec3 p, vec3 ray, vec3 outward) {
+  float reflectance = fresnel(clamp(dot(ray, outward), 0, 1), refractiveIndex);
+  vec3 bounce = reflect(ray, outward);
+  float path = bounce.y < -0.001 ? clamp((1 - p.y) / bounce.y, 0, 45) : 14;
+  vec3 reflected = attenuate(environment(p, bounce), path, 0.65);
+  if (reflectance >= 1)
+    return reflected;
+  vec3 through = refract(ray, -outward, refractiveIndex);
+  return mix(environment(p, through), reflected, reflectance);
+}
+vec3 transmit(vec3 entry, vec3 ray, vec3 normal, bool detached) {
+  if (detached) {
+    // The second intersection of a sphere follows directly from its entry
+    // normal.
+    vec3 outward = reflect(normal, ray);
+    vec3 exitRay = refract(ray, -outward, refractiveIndex);
+    return environment(entry, exitRay);
+  }
+  vec3 p = clamp(entry, vec3(1.001), vec3(grid.xyz) - 1.001);
+  vec3 plane = mix(vec3(1), vec3(grid.xyz) - 1, greaterThan(ray, vec3(0)));
+  vec3 travel = abs(plane - p) / max(abs(ray), vec3(0.00001));
+  float path = min(travel.x, min(travel.y, travel.z));
+  vec3 outward = sign(ray) * step(travel, vec3(path));
+  bool floorHit = outward.y < 0;
+  // Locate the first liquid-to-air crossing, including gaps below a crest.
+  const float iso = 0.25;
+  float stride = clamp(path / 12, 0.5, 1.4);
+  float previous = 0;
+  for (int stepIndex = 1; stepIndex <= 56; stepIndex++) {
+    float t = stride * stepIndex;
+    if (t >= path)
+      break;
+    if (fill(p + ray * t) < iso) {
+      for (int refinement = 0; refinement < 4; refinement++) {
+        float mid = 0.5 * (previous + t);
+        if (fill(p + ray * mid) < iso)
+          t = mid;
+        else
+          previous = mid;
+      }
+      path = t;
+      vec3 point = p + ray * t;
+      vec3 d = vec3(0.65, 0, 0);
+      vec3 gradient = vec3(fill(point - d.xyz) - fill(point + d.xyz),
+                           fill(point - d.yxz) - fill(point + d.yxz),
+                           fill(point - d.yzx) - fill(point + d.yzx));
+      outward = dot(gradient, ray) > 0.001 ? normalize(gradient) : ray;
+      floorHit = false;
+      break;
+    }
+    previous = t;
+  }
+  vec3 hit = p + path * ray;
+  vec3 source =
+      floorHit ? floorLight(hit.xz) : outgoing(hit, ray, normalize(outward));
+  float lighting = 0.48 + 0.52 * max(0.0, dot(keyDirection, normal));
+  return attenuate(source, path, lighting);
 }

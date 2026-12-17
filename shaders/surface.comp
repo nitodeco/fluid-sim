@@ -2,7 +2,6 @@
 #include "common.glsl"
 struct Pixel {
   uint depth;
-  uint backDepth;
   vec2 horizontal;
   vec2 surface;
 };
@@ -38,6 +37,8 @@ int indexOf(ivec2 pos) {
 }
 vec2 depthAt(ivec2 pos, bool vertical) {
   int id = indexOf(pos);
+  if (pixels[id].depth == 0xffffffffu)
+    return vec2(farPlane, 0);
   return vertical ? pixels[id].horizontal
                   : vec2(uintBitsToFloat(pixels[id].depth & 0xffffff00u),
                          float(pixels[id].depth & foamMask) / float(foamMask));
@@ -122,6 +123,8 @@ void main() {
     barrier();
     if (id < grid.w) {
       vec4 particle = particles[id].position;
+      ivec3 cell = ivec3(particle.xyz);
+      atomicAdd(occupancy[cell.x + grid.x * (cell.y + grid.y * cell.z)], 1);
       if (particle.w > 0.3)
         atomicMax(heights[int(particle.x) + grid.x * int(particle.z)],
                   floatBitsToUint(particle.y));
@@ -159,7 +162,6 @@ void main() {
         int pixel = y * screen.x + x;
         atomicMin(pixels[pixel].depth,
                   (floatBitsToUint(z - dz) & 0xffffff00u) | foam);
-        atomicMax(pixels[pixel].backDepth, floatBitsToUint(z + dz));
       }
     }
     return;
@@ -168,12 +170,13 @@ void main() {
     return;
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
   if (pass == 0) {
+    if (id < grid.x * grid.y * grid.z)
+      occupancy[id] = 0;
     if (id < grid.x * grid.z)
       heights[id] = 0;
     if (id < grid.x * grid.z * texelsPerAxis * texelsPerAxis)
       flux[id] = 0;
-    pixels[id].depth = floatBitsToUint(farPlane);
-    pixels[id].backDepth = 0;
+    pixels[id].depth = 0xffffffffu;
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
       columns[id] = 0;
   } else if (pass == 2) {
@@ -198,14 +201,7 @@ void main() {
           fresnel(clamp(dot(-ray, normal), 0, 1), 1 / refractiveIndex);
       bool detached = (pixels[id].depth & sprayFlag) != 0;
       float foam = pixels[id].surface.y * (detached ? 0.12 : 1.0);
-      float distanceInFluid =
-          max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * cellMeters;
-      vec3 extinction = absorption > 1 ? vec3(0.11, 0.39, 1.0) * absorption
-                                       : vec3(1.36, 0.56, 0.33);
-      vec3 tint =
-          absorption > 1 ? vec3(0.21, 0.049, 0.004) : vec3(0.004, 0.052, 0.10);
-      vec3 through = mix(tint, environment(world, transmission),
-                         exp(-extinction * distanceInFluid));
+      vec3 through = transmit(world, transmission, normal, detached);
       color = mix(through, environment(world, reflection), reflectance);
       color += keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
       float wrapped = clamp(0.65 * dot(normal, keyDirection) + 0.35, 0, 1);
