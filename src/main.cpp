@@ -520,9 +520,9 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
     }
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
-    for (int pass = 0; pass < 6; pass++) {
+    for (int pass = 0; pass < 8; pass++) {
       dispatch(pass, pass == 1 ? count : pixelCount);
-      if (breakdown && (pass == 1 || pass == 3)) {
+      if (breakdown && (pass == 1 || pass == 5)) {
         measure(pass == 1 ? 1 : 2);
         cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
       }

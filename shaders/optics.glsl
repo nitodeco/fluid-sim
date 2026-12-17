@@ -17,12 +17,12 @@ float softbox(vec3 ray, vec3 axis, vec2 size) {
   vec3 up = cross(axis, right);
   vec2 p = abs(vec2(dot(ray, right), dot(ray, up))) / size;
   float depth = dot(ray, axis);
-  return smoothstep(-0.12, 0.48, depth - max(p.x, p.y));
+  return smoothstep(-0.22, 0.68, depth - max(p.x, p.y));
 }
 vec3 sky(vec3 ray) {
-  float horizon = exp(-6 * abs(ray.y));
+  float horizon = exp(-5 * abs(ray.y));
   vec3 radiance =
-      mix(vec3(0.024, 0.045, 0.083), vec3(0.16, 0.29, 0.46), horizon);
+      mix(vec3(0.024, 0.045, 0.083), vec3(0.055, 0.094, 0.14), horizon);
   radiance += vec3(1.35, 1.65, 1.87) *
               softbox(ray, normalize(vec3(-0.22, 0.56, -1)), vec2(0.74, 0.092));
   radiance += vec3(1.7, 2.4, 3.4) *
@@ -57,8 +57,9 @@ vec3 environment(vec3 origin, vec3 ray) {
     return sky(ray);
   float distanceToFloor = max(0.0, (1 - origin.y) / ray.y);
   vec2 point = origin.xz + ray.xz * distanceToFloor;
-  return mix(floorLight(point), vec3(0.012, 0.022, 0.04),
-             smoothstep(42, 180, length(point - 0.5 * grid.xz)));
+  vec3 radiance = mix(floorLight(point), vec3(0.012, 0.022, 0.04),
+                      smoothstep(42, 180, length(point - 0.5 * grid.xz)));
+  return mix(radiance, sky(ray), smoothstep(-0.12, 0, ray.y));
 }
 float specularKey(vec3 normal, vec3 view, float roughness) {
   float nl = max(0.0, dot(normal, keyDirection));
@@ -100,6 +101,27 @@ float fill(vec3 p) {
                  f.y),
              f.z);
 }
+vec3 foamLight(vec3 world, vec3 normal, float detail) {
+  float shade = 0.48 * fill(world + keyDirection * 1.1) +
+                0.32 * fill(world + keyDirection * 2.7) +
+                0.20 * fill(world + keyDirection * 5.0);
+  float wrapped = clamp(0.73 * dot(normal, keyDirection) + 0.27, 0, 1);
+  vec3 skylight = vec3(0.085, 0.16, 0.24) * (0.65 + 0.35 * normal.y);
+  return (skylight + keyRadiance * wrapped * exp(-2.2 * shade)) *
+         (0.78 + 0.44 * detail);
+}
+
+vec3 tankNormal(vec3 p, vec3 normal) {
+  vec2 centered = p.xz - 0.5 * grid.xz;
+  vec2 gap = 0.5 * grid.xz - 1 - abs(centered);
+  vec2 axis =
+      gap.x < gap.y ? vec2(sign(centered.x), 0) : vec2(0, sign(centered.y));
+  vec3 wall = vec3(axis.x, 0, axis.y);
+  float contact = 1 - smoothstep(0.26, 0.78, min(gap.x, gap.y));
+  return normalize(
+      mix(normal, wall, contact * smoothstep(0.24, 0.72, dot(wall, normal))));
+}
+
 vec3 attenuate(vec3 source, float path, float lighting) {
   vec3 extinction = absorption > 1 ? vec3(0.11, 0.39, 1.0) * absorption
                                    : vec3(1.63, 0.62, 0.32);
