@@ -28,21 +28,71 @@ float momentumScale() {
   return samplesPerCell > 80 ? 524288.0 / samplesPerCell : 4096.0;
 }
 #ifdef FILL_TANK
-const float flip = .94;
+// APIC replaces the FLIP blend, so the grid carries the full update.
+const float flip = 0.;
 #else
 const float flip = 0.855;
 #endif
-vec3 gatherDense(vec3 pos, vec3 incoming) {
+#ifdef FILL_TANK
+// Staggered APIC gather. Each component interpolates its own MAC faces, so
+// prescribed inflow and wall faces act exactly where they lie. A face carries
+// data when it touches liquid; the interpolant is normalized over those faces.
+vec3 gatherStaggered(vec3 pos, out mat3 gradient) {
+  vec3 velocity, rows[3];
+  [[unroll]] for (int axis = 0; axis < 3; axis++) {
+    vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
+    vec3 fraction = fract(face);
+    float weighted = 0, coverage = 0;
+    vec3 valueSlope = vec3(0), coverageSlope = vec3(0);
+    [[unroll]] for (int corner = 0; corner < 8; corner++) {
+      ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+      ivec3 node = ivec3(face) + offset;
+      vec4 sampled = pressure[node.x + grid.x * (node.y + grid.y * node.z)];
+      float valid = float((floatBitsToInt(sampled.w) >> axis) & 1);
+      vec3 factors = mix(1 - fraction, fraction, vec3(offset));
+      vec3 slope = (vec3(offset) * 2. - 1.) * vec3(factors.y * factors.z,
+                                                   factors.x * factors.z,
+                                                   factors.x * factors.y);
+      weighted += valid * sampled[axis] * factors.x * factors.y * factors.z;
+      coverage += valid * factors.x * factors.y * factors.z;
+      valueSlope += valid * sampled[axis] * slope;
+      coverageSlope += valid * slope;
+    }
+    velocity[axis] = weighted / max(coverage, .001);
+    rows[axis] = coverage < .25
+                     ? vec3(0)
+                     : (valueSlope - velocity[axis] * coverageSlope) / coverage;
+  }
+  gradient = transpose(mat3(rows[0], rows[1], rows[2]));
+  return velocity;
+}
+#endif
+vec3 gatherDense(vec3 pos, vec3 incoming, out mat3 gradient) {
   vec3 fraction = fract(pos - 0.5);
   vec4 correction = vec4(0);
+  mat3 velocityGradient = mat3(0);
+  vec3 weightGradient = vec3(0);
   [[unroll]] for (int corner = 0; corner < 8; corner++) {
     ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
     ivec3 node = ivec3(pos - 0.5) + offset;
     vec3 factors = mix(1 - fraction, fraction, vec3(offset));
-    correction += pressure[node.x + grid.x * (node.y + grid.y * node.z)] *
-                  (factors.x * factors.y * factors.z);
+    vec4 sampled = pressure[node.x + grid.x * (node.y + grid.y * node.z)];
+    correction += sampled * (factors.x * factors.y * factors.z);
+    vec3 sign = vec3(offset) * 2. - 1.;
+    vec3 slope = sign * vec3(factors.y * factors.z, factors.x * factors.z,
+                             factors.x * factors.y);
+    velocityGradient += outerProduct(sampled.xyz, slope);
+    weightGradient += sampled.w * slope;
   }
-  return incoming * flip + correction.xyz / max(0.001, correction.w);
+  float coverage = max(0.001, correction.w);
+  vec3 velocity = correction.xyz / coverage;
+  // Gradient of the liquid-normalized trilinear interpolant. Sparse corners
+  // at the free surface carry too little support for a reliable gradient.
+  gradient = coverage < .25
+                 ? mat3(0)
+                 : (velocityGradient - outerProduct(velocity, weightGradient)) /
+                       coverage;
+  return incoming * flip + velocity;
 }
 vec3 samplePoint(uint id) {
   uvec3 h = id * uvec3(747796405u, 2891336453u, 277803737u);
@@ -95,8 +145,13 @@ void transfer(int id, bool scatter) {
   vec3 velocity = particle.velocity.xyz;
   if (scatter && samplesPerCell <= 8)
     atomicAdd(cells[indexOf(ivec3(pos))].weights.w, 1);
+  mat3 affineVelocity = mat3(0);
   if (samplesPerCell > 8) {
-    velocity = gatherDense(pos, velocity);
+#ifdef FILL_TANK
+    velocity = gatherStaggered(pos, affineVelocity);
+#else
+    velocity = gatherDense(pos, velocity, affineVelocity);
+#endif
   } else {
     [[unroll]] for (int axis = 0; axis < 3; axis++) {
       // Each component lives on the lower face perpendicular to its axis.
@@ -143,8 +198,10 @@ void transfer(int id, bool scatter) {
   bool exposed = emptyNeighbors > 0 || occupancy < samplesPerCell / 3 + 1;
   bool spray = emptyNeighbors >= 4 && occupancy <= samplesPerCell / 3 + 1;
   vec3 incoming = particle.velocity.xyz;
-  if (spray || (scene == fillScene && pos.x >= 54.))
+  if (spray || (scene == fillScene && pos.x >= 54.)) {
     velocity = incoming - vec3(0, 9.81 * dt / cellMeters, 0);
+    affineVelocity = mat3(0);
+  }
   float foam = max(0.0, particle.velocity.w - dt * 1.15);
   float speed = length(velocity) * cellMeters;
   float agitation =
@@ -206,6 +263,9 @@ void transfer(int id, bool scatter) {
         if (atomicAdd(outflow, 1u) == 0u)
           branches.x = uint(round(simulationSeconds / dt)) + 1u;
         writeParticle(id, Particle(vec4(0), vec4(0)));
+#ifdef FILL_TANK
+        writeAffine(id, mat3(0));
+#endif
         return;
       }
     }
@@ -272,6 +332,13 @@ void transfer(int id, bool scatter) {
   particle.position.xyz = bounded;
   particle.velocity.xyz = mix(velocity, vec3(0), notEqual(pos, bounded));
   writeParticle(id, particle);
+#ifdef FILL_TANK
+  // Bound the affine field to the resolvable shear of one cell per step.
+  float limit = .5 / dt;
+  for (int column = 0; column < 3; column++)
+    affineVelocity[column] = clamp(affineVelocity[column], -limit, limit);
+  writeAffine(id, any(collision) ? mat3(0) : affineVelocity);
+#endif
 }
 bool wall(ivec3 pos, int axis) {
   if (scene == damScene && axis == 0 && pos.x >= 46 && pos.x <= 48 &&
@@ -281,6 +348,17 @@ bool wall(ivec3 pos, int axis) {
     return true;
   return scene != 0 && (cells[indexOf(pos)].weights.x < 0 ||
                         cells[indexOf(pos - axes[axis])].weights.x < 0);
+}
+// Ghost-fluid free surface (Gibou et al. 2002, Enright et al. 2003). The
+// level set is estimated from particle fill, phi = 0.5 - fill cells, so a face
+// between a liquid and an air cell places p = 0 at theta of the spacing.
+float surfaceFraction(int id) {
+#ifdef FILL_TANK
+  float fill = min(1., float(cells[id].weights.w) / samplesPerCell);
+  return clamp((fill - .5) / max(fill, .001), .05, 1.);
+#else
+  return 1.;
+#endif
 }
 float fillAt(ivec3 pos) {
   return min(1.0,
@@ -408,6 +486,9 @@ void main() {
     identities[id] = uint(id);
     if (scene == fillScene) {
       writeParticle(id, Particle(vec4(0), vec4(0)));
+#ifdef FILL_TANK
+      writeAffine(id, mat3(0));
+#endif
       copyParticle(id, id);
       sortedIdentities[id] = uint(id);
     } else if (scene >= falls)
@@ -452,6 +533,9 @@ void main() {
             vec3(7. + 3. * r.x, 33.8 - (15. * dt) * r.y, 4. + 16. * r.z);
         writeParticle(
             id, Particle(vec4(start, surfaceRadius()), vec4(0, -15., 0, 0)));
+#ifdef FILL_TANK
+        writeAffine(id, mat3(0));
+#endif
         atomicAdd(emissions, 1u);
         valid = true;
       } else
@@ -466,7 +550,14 @@ void main() {
     if (scene == fillScene && particle.position.x == 0.)
       valid = false;
     int cell = indexOf(ivec3(particle.position.xyz));
-    ivec4 total = ivec4(round(particle.velocity.xyz * momentumScale()), 1);
+    vec3 carried = particle.velocity.xyz;
+#ifdef FILL_TANK
+    // APIC: the affine field moves momentum from the particle to its cell
+    // center.
+    carried += readAffine(min(id, grid.w - 1)) *
+               (floor(particle.position.xyz) + .5 - particle.position.xyz);
+#endif
+    ivec4 total = ivec4(round(carried * momentumScale()), 1);
     if (groupKey(cell, valid, total).leads) {
       atomicAdd(accumulators[cell].x, total.x);
       atomicAdd(accumulators[cell].y, total.y);
@@ -496,9 +587,24 @@ void main() {
     vec3 faces;
     for (int axis = 0; axis < 3; axis++) {
       int lower = indexOf(pos - axes[axis]);
+#ifdef FILL_TANK
+      // APIC deposits unbiased cell-center velocities. Pure mass weighting
+      // would bias each face toward the denser, slower side of an
+      // accelerating stream, so the weight saturates once a cell is sampled.
+      float upperMass = float(cells[id].weights.w),
+            lowerMass = float(cells[lower].weights.w);
+      float saturation = samplesPerCell / 4.;
+      float upperWeight = min(upperMass, saturation) / max(upperMass, 1.),
+            lowerWeight = min(lowerMass, saturation) / max(lowerMass, 1.);
+      faces[axis] = (upperWeight * cells[id].momentum[axis] +
+                     lowerWeight * cells[lower].momentum[axis]) /
+                    (momentumScale() * max(1., upperWeight * upperMass +
+                                                   lowerWeight * lowerMass));
+#else
       float mass = cells[id].weights.w + cells[lower].weights.w;
       faces[axis] = (cells[id].momentum[axis] + cells[lower].momentum[axis]) /
                     (momentumScale() * max(1.0, mass));
+#endif
     }
     cells[id].initial.xyz = faces;
   } else if (pass == 8) {
@@ -510,7 +616,14 @@ void main() {
       update[axis] +=
           cells[upper].velocity[axis] - flip * cells[upper].initial[axis];
     }
+#ifdef FILL_TANK
+    int valid = 0;
+    for (int axis = 0; axis < 3; axis++)
+      valid |= int(liquid(id) || liquid(indexOf(pos - axes[axis]))) << axis;
+    pressure[id] = vec4(cells[id].velocity.xyz, intBitsToFloat(valid));
+#else
     pressure[id] = liquid(id) ? vec4(update * 0.5, 1) : vec4(0);
+#endif
   } else if (pass == 2) {
     vec3 initial = vec3(cells[id].momentum.xyz) /
                    max(vec3(cells[id].weights.xyz), vec3(1));
@@ -573,7 +686,8 @@ void main() {
       divergence += cells[upper].velocity[axis] - cells[id].velocity[axis];
       bool high = wall(next, axis), low = wall(pos, axis);
       blocked |= (int(high) * 2 + int(low)) << (axis * 2);
-      count += float(!high) + float(!low);
+      count += float(!high) * (liquid(upper) ? 1. : 1. / surfaceFraction(id)) +
+               float(!low) * (liquid(lower) ? 1. : 1. / surfaceFraction(id));
       emptyNeighbors += int(!liquid(upper)) + int(!liquid(lower));
       mask |= int(!coversFace(upper)) << (axis * 2);
       mask |= int(!coversFace(lower)) << (axis * 2 + 1);
@@ -612,7 +726,10 @@ void main() {
         load[axis] = pressure[id].x * (float(cells[upper].weights.x < 0) -
                                        float(cells[lower].weights.x < 0));
       }
-      velocity[axis] -= pressure[id].x - pressure[lower].x;
+      float spacing = liquid(id) == liquid(lower) ? 1.
+                      : liquid(id)                ? surfaceFraction(id)
+                                                  : surfaceFraction(lower);
+      velocity[axis] -= (pressure[id].x - pressure[lower].x) / spacing;
     }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))

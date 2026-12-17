@@ -221,6 +221,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   int foam = 0, spray = 0;
   float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
+  std::array<std::pair<double, int>, 20> fallProfile{};
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
@@ -232,6 +233,12 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
         p.position[1] > 26 && p.position[1] < 27 && p.velocity[1] < 0) {
       fallSpeed -= p.velocity[1] * settings.spacing;
       ++falling;
+    }
+    if (settings.scene == Scene::Fill && p.position[0] < 14 &&
+        p.position[1] > 14 && p.position[1] < 34 && p.velocity[1] < 0) {
+      auto &[speedSum, members] = fallProfile.at(int(p.position[1]) - 14);
+      speedSum -= p.velocity[1] * settings.spacing;
+      ++members;
     }
     for (int axis = 0; axis < 3; axis++) {
       if (!(p.position[axis] >= 1 &&
@@ -260,6 +267,15 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (falling)
     std::cout << "Sheet velocity at 44 cm drop " << fallSpeed / falling
               << " m/s\n";
+  if (std::getenv("FLUID_FALL_PROFILE"))
+    for (int row = 19; row >= 0; row--) {
+      const auto [speedSum, members] = fallProfile.at(row);
+      const double dropM = (34. - (row + 14.5)) * settings.spacing;
+      if (members)
+        std::cout << "fall y " << row + 14 << " drop " << dropM << " m speed "
+                  << speedSum / members << " ideal "
+                  << std::sqrt(.81 + 2 * 9.81 * dropM) << "\n";
+    }
   if (settings.scene == Scene::Fill && settings.simulationSeconds >= .5f &&
       settings.simulationSeconds <= 2.1f) {
     const double freeFallSpeed = std::sqrt(.9 * .9 + 2 * 9.81 * .438);
@@ -712,13 +728,15 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         allocate(*device, gpu,
                  (cellCount + count + sortBlocks) * sizeof(uint32_t)),
         allocate(*device, gpu, count * sizeof(uint32_t)),
-        allocate(*device, gpu, cellCount * 4 * sizeof(int32_t))};
+        allocate(*device, gpu, cellCount * 4 * sizeof(int32_t)),
+        allocate(*device, gpu, fill ? count * 5 * sizeof(uint32_t) : 16),
+        allocate(*device, gpu, fill ? count * 5 * sizeof(uint32_t) : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
   // Sorting alternates particle storage between these binding pairs.
-  constexpr std::array<std::pair<unsigned, unsigned>, 2> sortedPairs = {
-      std::pair{0u, 11u}, std::pair{12u, 14u}};
+  constexpr std::array<std::pair<unsigned, unsigned>, 3> sortedPairs = {
+      std::pair{0u, 11u}, std::pair{12u, 14u}, std::pair{16u, 17u}};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;
@@ -802,21 +820,23 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   double accumulated = 0;
   std::vector<double> timings;
   std::array<double, 4> cost{};
+  int profiledFrames = 0;
 
   const bool timed = profile || !window;
   const bool replay = mode == "--realtime";
   auto titleStart = start;
   int titleFrames = 0;
   const bool gateCycle = mode == "--gate-cycle";
-  const int frameLimit = fill && (mode == "--settle" || record) ? 3000
-                         : estuary && options.steps             ? options.steps
-                         : record                               ? 600
-                         : mode == "--bay-endurance"            ? 1800
-                         : mode == "--sample"                   ? 3
-                         : profile                              ? 180
-                         : mode == "--settle"                   ? 300
-                         : gateCycle                            ? 120
-                                                                : 30;
+  const int frameLimit = fill && (mode == "--settle" || record || gpuProfile)
+                             ? 3000
+                         : estuary && options.steps  ? options.steps
+                         : record                    ? 600
+                         : mode == "--bay-endurance" ? 1800
+                         : mode == "--sample"        ? 3
+                         : profile                   ? 180
+                         : mode == "--settle"        ? 300
+                         : gateCycle                 ? 120
+                                                     : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
                       (!profile || steps < frameLimit * stepsPerFrame) &&
                       (!replay || steps < 10 * stepRate)
@@ -1499,8 +1519,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
               QueryResultFlagBits::e64 | QueryResultFlagBits::eWait) !=
           Result::eSuccess)
         throw std::runtime_error("Timestamp query failed");
-      for (size_t i = 0; i < queryLabels.size(); i++)
+      const bool isProfiledFrame = !fill || steps > 5400;
+      for (size_t i = 0; isProfiledFrame && i < queryLabels.size(); i++)
         gpuCost[queryLabels[i]] += (stamps[i + 1] - stamps[i]) * 1e-6;
+      profiledFrames += isProfiledFrame;
     }
     slot = (slot + 1) % slots;
     if (breakdown)
@@ -1518,10 +1540,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   if (gpuProfile && !timings.empty()) {
     double total = 0;
     for (const auto &[label, duration] : gpuCost) {
-      std::cout << label << " " << duration / timings.size() << " ms\n";
+      std::cout << label << " " << duration / profiledFrames << " ms\n";
       total += duration;
     }
-    std::cout << "GPU total " << total / timings.size() << " ms per frame\n";
+    std::cout << "GPU total " << total / profiledFrames << " ms per frame\n";
   }
   if (!timings.empty() && !record) {
     if (breakdown) {

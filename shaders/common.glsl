@@ -48,8 +48,33 @@ void writeParticle(int id, Particle particle) {
 layout(std430, binding = 11) buffer SortedParticles {
   uvec4 sortedParticles[];
 };
+#ifdef FILL_TANK
+// APIC affine velocity per particle (Jiang et al. 2015), nine halves in five
+// words, sorted alongside the particles.
+layout(std430, binding = 16) buffer Affine { uint affine[]; };
+layout(std430, binding = 17) buffer SortedAffine { uint sortedAffine[]; };
+mat3 readAffine(int id) {
+  vec2 a = unpackHalf2x16(affine[id * 5]),
+       b = unpackHalf2x16(affine[id * 5 + 1]),
+       c = unpackHalf2x16(affine[id * 5 + 2]),
+       d = unpackHalf2x16(affine[id * 5 + 3]),
+       e = unpackHalf2x16(affine[id * 5 + 4]);
+  return mat3(a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y, e.x);
+}
+void writeAffine(int id, mat3 m) {
+  affine[id * 5] = packHalf2x16(vec2(m[0][0], m[0][1]));
+  affine[id * 5 + 1] = packHalf2x16(vec2(m[0][2], m[1][0]));
+  affine[id * 5 + 2] = packHalf2x16(vec2(m[1][1], m[1][2]));
+  affine[id * 5 + 3] = packHalf2x16(vec2(m[2][0], m[2][1]));
+  affine[id * 5 + 4] = packHalf2x16(vec2(m[2][2], 0));
+}
+#endif
 void copyParticle(int from, int to) {
   sortedParticles[to] = packedParticles[from];
+#ifdef FILL_TANK
+  for (int k = 0; k < 5; k++)
+    sortedAffine[to * 5 + k] = affine[from * 5 + k];
+#endif
 }
 #else
 layout(std430, binding = 0) buffer Particles { Particle particles[]; };
