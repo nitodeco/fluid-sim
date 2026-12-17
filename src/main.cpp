@@ -1,0 +1,376 @@
+#define GLFW_INCLUDE_VULKAN
+#include <GLFW/glfw3.h>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <string_view>
+#include <vulkan/vulkan.hpp>
+
+using namespace vk;
+constexpr int width = 960, height = 600;
+constexpr int nx = 48, ny = 32, nz = 24;
+constexpr int count = 32 * 52 * 44;
+constexpr int cellCount = nx * ny * nz;
+struct Settings {
+  int grid[4] = {nx, ny, nz, count};
+  int screen[2] = {width, height};
+  int pass = 0;
+  float angle = 0.46f, viscosity = 0.0001f, absorption = 1, dt = 1.f / 120,
+        elevation = 0.39f;
+};
+struct Particle {
+  float position[4], velocity[4];
+};
+struct BufferAllocation {
+  UniqueDeviceMemory memory;
+  UniqueBuffer buffer;
+};
+BufferAllocation allocate(Device device, PhysicalDevice gpu, size_t bytes) {
+  auto buffer =
+      device.createBufferUnique({{},
+                                 bytes,
+                                 BufferUsageFlagBits::eStorageBuffer |
+                                     BufferUsageFlagBits::eTransferSrc});
+  auto req = device.getBufferMemoryRequirements(*buffer);
+  auto props = gpu.getMemoryProperties();
+  auto flags = MemoryPropertyFlagBits::eHostVisible |
+               MemoryPropertyFlagBits::eHostCoherent;
+  for (unsigned i = 0; i < props.memoryTypeCount; i++) {
+    if ((req.memoryTypeBits & (1u << i)) &&
+        (props.memoryTypes[i].propertyFlags & flags) == flags) {
+      auto memory = device.allocateMemoryUnique({req.size, i});
+      device.bindBufferMemory(*buffer, *memory, 0);
+      return {std::move(memory), std::move(buffer)};
+    }
+  }
+  throw std::runtime_error("No coherent memory");
+}
+UniquePipeline loadPipeline(Device device, PipelineLayout layout,
+                            std::string name) {
+  std::ifstream file(SHADER_DIR + name, std::ios::binary | std::ios::ate);
+  if (!file)
+    throw std::runtime_error("Shader missing: " + name);
+  std::vector<uint32_t> code(file.tellg() / 4);
+  file.seekg(0);
+  file.read(reinterpret_cast<char *>(code.data()), code.size() * 4);
+  auto shader =
+      device.createShaderModuleUnique({{}, code.size() * 4, code.data()});
+  return device
+      .createComputePipelineUnique(
+          nullptr,
+          {{}, {{}, ShaderStageFlagBits::eCompute, *shader, "main"}, layout})
+      .value;
+}
+void reset(Device device, DeviceMemory memory) {
+  auto particles =
+      static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  std::mt19937 engine(42);
+  std::uniform_real_distribution<float> jitter(-0.02, 0.02);
+  int index = 0;
+  for (int z = 0; z < 44; z++)
+    for (int y = 0; y < 52; y++)
+      for (int x = 0; x < 32; x++)
+        particles[index++] = {{1.25f + x * .5f + jitter(engine),
+                               1.25f + y * .5f + jitter(engine),
+                               1.25f + z * .5f + jitter(engine), 1},
+                              {}};
+  device.unmapMemory(memory);
+}
+void check(Device device, DeviceMemory memory, DeviceMemory image,
+           DeviceMemory surface) {
+  auto particles =
+      static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  double meanX = 0, meanY = 0;
+  for (int i = 0; i < count; i++) {
+    auto &p = particles[i];
+    for (int axis = 0; axis < 3; axis++) {
+      if (!(p.position[axis] >= 1 &&
+            p.position[axis] <= Settings{}.grid[axis] - 1 &&
+            std::isfinite(p.velocity[axis])))
+        throw std::runtime_error("Invalid particle");
+    }
+    meanX += p.position[0] / count;
+    meanY += p.position[1] / count;
+  }
+  device.unmapMemory(memory);
+  auto pixels =
+      static_cast<uint32_t *>(device.mapMemory(surface, 0, VK_WHOLE_SIZE));
+  int visible = 0;
+  for (int i = 0; i < width * height; i++)
+    visible += pixels[4 * i + 1] > 0;
+  device.unmapMemory(surface);
+  auto colors =
+      static_cast<unsigned char *>(device.mapMemory(image, 0, VK_WHOLE_SIZE));
+  std::ofstream output("dam-break.ppm", std::ios::binary);
+  output << "P6\n" << width << " " << height << "\n255\n";
+  for (int i = 0; i < width * height; i++)
+    for (int channel = 2; channel >= 0; channel--)
+      output.put(colors[4 * i + channel]);
+  device.unmapMemory(image);
+  std::cout << "Centroid " << meanX << ", " << meanY << " visible pixels "
+            << visible << "\n";
+  if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
+    throw std::runtime_error("Dam break check failed");
+}
+void run(GLFWwindow *window, bool smoke = false) {
+  std::vector<const char *> extensions = {
+      VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
+  if (window) {
+    uint32_t length = 0;
+    auto required = glfwGetRequiredInstanceExtensions(&length);
+    if (!required)
+      throw std::runtime_error("No Vulkan surface support");
+    extensions.insert(extensions.end(), required, required + length);
+  }
+  ApplicationInfo app("Fluid", 1, nullptr, 0, VK_API_VERSION_1_2);
+  auto instance = createInstanceUnique(
+      {InstanceCreateFlagBits::eEnumeratePortabilityKHR, &app, {}, extensions});
+  UniqueSurfaceKHR surface;
+  if (window) {
+    VkSurfaceKHR raw;
+    if (glfwCreateWindowSurface(*instance, window, nullptr, &raw) != VK_SUCCESS)
+      throw std::runtime_error("Surface creation failed");
+    surface = UniqueSurfaceKHR(raw, {*instance});
+  }
+  auto gpu = instance->enumeratePhysicalDevices().at(0);
+  auto families = gpu.getQueueFamilyProperties();
+  unsigned family = 0;
+  while (family < families.size() &&
+         (!(families[family].queueFlags & QueueFlagBits::eCompute) ||
+          (window && !gpu.getSurfaceSupportKHR(family, *surface))))
+    family++;
+  if (family == families.size())
+    throw std::runtime_error("No compatible compute queue");
+  float priority = 1;
+  DeviceQueueCreateInfo queueInfo({}, family, 1, &priority);
+  std::vector<const char *> deviceExtensions;
+  for (auto &ext : gpu.enumerateDeviceExtensionProperties())
+    if (std::string_view(ext.extensionName.data()) ==
+        "VK_KHR_portability_subset")
+      deviceExtensions.push_back("VK_KHR_portability_subset");
+  if (window)
+    deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  auto device = gpu.createDeviceUnique({{}, queueInfo, {}, deviceExtensions});
+  auto queue = device->getQueue(family, 0);
+  std::cout << gpu.getProperties().deviceName.data() << " | " << count
+            << " particles" << std::endl;
+  Settings settings;
+  UniqueSwapchainKHR swapchain;
+  std::vector<Image> images;
+  if (window) {
+    auto caps = gpu.getSurfaceCapabilitiesKHR(*surface);
+    auto extent = caps.currentExtent;
+    if (extent.width == UINT32_MAX)
+      extent = Extent2D(width, height);
+    settings.screen[0] = extent.width;
+    settings.screen[1] = extent.height;
+    auto format = gpu.getSurfaceFormatsKHR(*surface).front();
+    for (auto candidate : gpu.getSurfaceFormatsKHR(*surface))
+      if (candidate.format == Format::eB8G8R8A8Unorm &&
+          candidate.colorSpace == ColorSpaceKHR::eSrgbNonlinear)
+        format = candidate;
+    if (format.format != Format::eB8G8R8A8Unorm &&
+        format.format != Format::eB8G8R8A8Srgb)
+      throw std::runtime_error("BGRA surface required");
+    swapchain =
+        device->createSwapchainKHRUnique({{},
+                                          *surface,
+                                          caps.minImageCount,
+                                          format.format,
+                                          format.colorSpace,
+                                          extent,
+                                          1,
+                                          ImageUsageFlagBits::eTransferDst,
+                                          SharingMode::eExclusive,
+                                          0,
+                                          nullptr,
+                                          caps.currentTransform,
+                                          CompositeAlphaFlagBitsKHR::eOpaque,
+                                          PresentModeKHR::eFifo,
+                                          true});
+    images = device->getSwapchainImagesKHR(*swapchain);
+  }
+  int pixelCount = settings.screen[0] * settings.screen[1];
+  std::array buffers = {allocate(*device, gpu, count * sizeof(Particle)),
+                        allocate(*device, gpu, cellCount * 80),
+                        allocate(*device, gpu, pixelCount * 16),
+                        allocate(*device, gpu, pixelCount * 4)};
+  auto type = DescriptorType::eStorageBuffer;
+  auto stage = ShaderStageFlagBits::eCompute;
+  std::vector<DescriptorSetLayoutBinding> bindings;
+  for (unsigned i = 0; i < buffers.size(); i++)
+    bindings.emplace_back(i, type, 1, stage);
+  auto layout = device->createDescriptorSetLayoutUnique({{}, bindings});
+  PushConstantRange range(stage, 0, sizeof(Settings));
+  auto pipelineLayout =
+      device->createPipelineLayoutUnique({{}, *layout, range});
+  DescriptorPoolSize size(type, buffers.size());
+  auto pool = device->createDescriptorPoolUnique({{}, 1, 1, &size});
+  auto set = device->allocateDescriptorSets({*pool, 1, &*layout}).front();
+  for (unsigned i = 0; i < buffers.size(); i++) {
+    DescriptorBufferInfo info(*buffers[i].buffer, 0, VK_WHOLE_SIZE);
+    device->updateDescriptorSets(
+        WriteDescriptorSet(set, i, 0, 1, type, nullptr, &info), {});
+  }
+  auto simulation = loadPipeline(*device, *pipelineLayout, "/simulation.spv");
+  auto rendering = loadPipeline(*device, *pipelineLayout, "/surface.spv");
+  auto commands = device->createCommandPoolUnique(
+      {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
+  auto cmd =
+      device
+          ->allocateCommandBuffers({*commands, CommandBufferLevel::ePrimary, 1})
+          .front();
+  auto ready = device->createSemaphoreUnique({});
+  std::vector<UniqueSemaphore> finished;
+  for (size_t i = 0; i < images.size(); i++)
+    finished.push_back(device->createSemaphoreUnique({}));
+  reset(*device, *buffers[0].memory);
+  bool paused = false;
+  auto start = std::chrono::steady_clock::now();
+  int steps = 0;
+  bool spaceHeld = false;
+  auto previous = start;
+  double accumulated = 0;
+  while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12)
+                : steps < 120) {
+    if (window) {
+      glfwPollEvents();
+      if (glfwGetKey(window, GLFW_KEY_ESCAPE))
+        break;
+      bool spaceDown = glfwGetKey(window, GLFW_KEY_SPACE);
+      if (spaceDown && !spaceHeld)
+        paused = !paused;
+      spaceHeld = spaceDown;
+      if (glfwGetKey(window, GLFW_KEY_R))
+        reset(*device, *buffers[0].memory);
+      settings.angle += 0.025f * (glfwGetKey(window, GLFW_KEY_RIGHT) -
+                                  glfwGetKey(window, GLFW_KEY_LEFT));
+      settings.elevation = std::clamp(
+          settings.elevation + 0.02f * (glfwGetKey(window, GLFW_KEY_UP) -
+                                        glfwGetKey(window, GLFW_KEY_DOWN)),
+          0.1f, 1.45f);
+      if (glfwGetKey(window, GLFW_KEY_1)) {
+        settings.viscosity = 0.0001f;
+        settings.absorption = 1;
+      }
+      if (glfwGetKey(window, GLFW_KEY_2)) {
+        settings.viscosity = 0.14f;
+        settings.absorption = 3;
+      }
+    }
+    cmd.begin(CommandBufferBeginInfo{});
+    cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0, set,
+                           {});
+    auto compute = PipelineStageFlagBits::eComputeShader;
+    auto transfer = PipelineStageFlagBits::eTransfer;
+    auto dispatch = [&](int pass, int items) {
+      settings.pass = pass;
+      cmd.pushConstants(*pipelineLayout, stage, 0, sizeof(settings), &settings);
+      cmd.dispatch((items + 127) / 128, 1, 1);
+      cmd.pipelineBarrier(compute, compute, {},
+                          MemoryBarrier(AccessFlagBits::eShaderWrite,
+                                        AccessFlagBits::eShaderRead |
+                                            AccessFlagBits::eShaderWrite),
+                          {}, {});
+    };
+    cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
+    auto now = std::chrono::steady_clock::now();
+    accumulated =
+        paused ? 0
+               : std::min(
+                     4.0 * settings.dt,
+                     accumulated +
+                         std::chrono::duration<double>(now - previous).count());
+    previous = now;
+    int stepCount = window && !smoke ? int(accumulated / settings.dt) : 2;
+    if (window && !smoke)
+      accumulated -= stepCount * settings.dt;
+    for (int substep = 0; substep < stepCount; substep++) {
+      dispatch(0, cellCount);
+      dispatch(1, count);
+      dispatch(2, cellCount);
+      dispatch(3, cellCount);
+      for (int i = 0; i < 16; i++) {
+        dispatch(4, cellCount);
+        dispatch(7, cellCount);
+      }
+      dispatch(5, cellCount);
+      dispatch(6, count);
+      steps++;
+    }
+    cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+    for (int pass = 0; pass < 5; pass++)
+      dispatch(pass, pass == 1 ? count : pixelCount);
+    cmd.pipelineBarrier(compute, transfer | PipelineStageFlagBits::eHost, {},
+                        MemoryBarrier(AccessFlagBits::eShaderWrite,
+                                      AccessFlagBits::eTransferRead |
+                                          AccessFlagBits::eHostRead),
+                        {}, {});
+    if (window) {
+      auto index =
+          device->acquireNextImageKHR(*swapchain, UINT64_MAX, *ready).value;
+      ImageSubresourceRange color(ImageAspectFlagBits::eColor, 0, 1, 0, 1);
+      ImageMemoryBarrier barrier(
+          {}, {AccessFlagBits::eTransferWrite}, ImageLayout::eUndefined,
+          ImageLayout::eTransferDstOptimal, VK_QUEUE_FAMILY_IGNORED,
+          VK_QUEUE_FAMILY_IGNORED, images[index], color);
+      cmd.pipelineBarrier(PipelineStageFlagBits::eTopOfPipe, transfer, {}, {},
+                          {}, barrier);
+      BufferImageCopy region(
+          0, 0, 0, {ImageAspectFlagBits::eColor, 0, 0, 1}, {},
+          {unsigned(settings.screen[0]), unsigned(settings.screen[1]), 1});
+      cmd.copyBufferToImage(*buffers[3].buffer, images[index],
+                            ImageLayout::eTransferDstOptimal, region);
+      barrier.oldLayout = barrier.newLayout;
+      barrier.newLayout = ImageLayout::ePresentSrcKHR;
+      barrier.srcAccessMask = AccessFlagBits::eTransferWrite;
+      barrier.dstAccessMask = {};
+      cmd.pipelineBarrier(transfer, PipelineStageFlagBits::eBottomOfPipe, {},
+                          {}, {}, barrier);
+      cmd.end();
+      PipelineStageFlags wait = transfer;
+      queue.submit(SubmitInfo(*ready, wait, cmd, *finished[index]), nullptr);
+      auto result =
+          queue.presentKHR(PresentInfoKHR(*finished[index], *swapchain, index));
+      if (result != Result::eSuccess && result != Result::eSuboptimalKHR)
+        throw std::runtime_error("Presentation failed");
+    } else {
+      cmd.end();
+      queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), nullptr);
+    }
+    queue.waitIdle();
+  }
+  if (!window) {
+    std::cout << steps << " steps, 60 frames in "
+              << std::chrono::duration<double>(
+                     std::chrono::steady_clock::now() - start)
+                     .count()
+              << " seconds\n";
+    check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory);
+  }
+}
+int main(int argc, char **argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
+    run(nullptr);
+    return 0;
+  }
+  if (!glfwInit())
+    throw std::runtime_error("GLFW initialization failed");
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_FALSE);
+  auto window = glfwCreateWindow(
+      width, height,
+      "Fluid | Space pause | R reset | Arrows orbit | 1 water | 2 viscous",
+      nullptr, nullptr);
+  if (!window)
+    throw std::runtime_error("Window creation failed");
+  run(window, argc == 2 && std::string_view(argv[1]) == "--smoke");
+  glfwDestroyWindow(window);
+  glfwTerminate();
+} catch (const std::exception &error) {
+  std::cerr << error.what() << "\n";
+  return 1;
+}

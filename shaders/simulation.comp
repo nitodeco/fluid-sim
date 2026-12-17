@@ -1,0 +1,116 @@
+#version 450
+#include "common.glsl"
+struct Cell {
+  ivec4 momentum;
+  ivec4 weights;
+  vec4 initial;
+  vec4 velocity;
+  vec4 pressure;
+};
+layout(std430, binding = 1) buffer Cells { Cell cells[]; };
+const ivec3 axes[3] = ivec3[](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+int indexOf(ivec3 pos) {
+  pos = clamp(pos, ivec3(0), grid.xyz - 1);
+  return pos.x + grid.x * (pos.y + grid.y * pos.z);
+}
+bool liquid(int id) { return cells[id].weights.w > 0; }
+const float scale = 4096.0;
+void transfer(int id, bool scatter) {
+  vec3 pos = particles[id].position.xyz;
+  vec3 velocity = particles[id].velocity.xyz;
+  if (scatter)
+    atomicAdd(cells[indexOf(ivec3(pos))].weights.w, 1);
+  for (int axis = 0; axis < 3; axis++) {
+    // Each component lives on the lower face perpendicular to its axis.
+    vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
+    vec3 fraction = fract(face);
+    float pic = 0, delta = 0, total = 0;
+    for (int corner = 0; corner < 8; corner++) {
+      ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+      int neighbor = indexOf(ivec3(floor(face)) + offset);
+      vec3 factors = mix(1 - fraction, fraction, vec3(offset));
+      float weight = factors.x * factors.y * factors.z;
+      if (scatter) {
+        atomicAdd(cells[neighbor].momentum[axis],
+                  int(round(velocity[axis] * weight * scale)));
+        atomicAdd(cells[neighbor].weights[axis], int(round(weight * scale)));
+      } else if (cells[neighbor].weights[axis] > 0) {
+        float updated = cells[neighbor].velocity[axis];
+        pic += updated * weight;
+        delta += (updated - cells[neighbor].initial[axis]) * weight;
+        total += weight;
+      }
+    }
+    if (!scatter && total > 0)
+      velocity[axis] = mix(velocity[axis] + delta / total, pic / total, 0.055);
+  }
+  if (scatter)
+    return;
+  velocity = clamp(velocity, vec3(-92), vec3(92));
+  pos += velocity * dt;
+  vec3 bounded = clamp(pos, vec3(1.23), vec3(grid.xyz) - 1.23);
+  particles[id].position.xyz = bounded;
+  particles[id].velocity.xyz = mix(velocity, vec3(0), notEqual(pos, bounded));
+}
+bool wall(ivec3 pos, int axis) {
+  return pos[axis] <= 1 || pos[axis] >= grid[axis] - 1;
+}
+void main() {
+  int id = int(gl_GlobalInvocationID.x);
+  if (pass == 1 || pass == 6) {
+    if (id < grid.w)
+      transfer(id, pass == 1);
+    return;
+  }
+  if (id >= grid.x * grid.y * grid.z)
+    return;
+  ivec3 pos = ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
+  if (pass == 0) {
+    cells[id].momentum = ivec4(0);
+    cells[id].weights = ivec4(0);
+    cells[id].pressure = vec4(0);
+  } else if (pass == 2) {
+    vec3 initial = vec3(cells[id].momentum.xyz) /
+                   max(vec3(cells[id].weights.xyz), vec3(1));
+    cells[id].initial.xyz = initial;
+    vec3 velocity = initial + vec3(0, -98.1 * dt, 0);
+    for (int axis = 0; axis < 3; axis++)
+      if (wall(pos, axis))
+        velocity[axis] = 0;
+    cells[id].velocity.xyz = velocity;
+  } else if (pass == 3 && liquid(id)) {
+    float divergence = 0, count = 0;
+    for (int axis = 0; axis < 3; axis++) {
+      ivec3 next = pos + axes[axis];
+      divergence +=
+          cells[indexOf(next)].velocity[axis] - cells[id].velocity[axis];
+      count += float(!wall(next, axis)) + float(!wall(pos, axis));
+    }
+    cells[id].pressure.z = divergence - 0.35 * max(0, cells[id].weights.w - 8);
+    cells[id].pressure.w = count;
+  } else if ((pass == 4 || pass == 7) && liquid(id)) {
+    int source = int(pass == 7);
+    float sum = 0;
+    for (int axis = 0; axis < 3; axis++) {
+      sum += cells[indexOf(pos + axes[axis])].pressure[source] +
+             cells[indexOf(pos - axes[axis])].pressure[source];
+    }
+    cells[id].pressure[1 - source] =
+        (sum - cells[id].pressure.z) / cells[id].pressure.w;
+  } else if (pass == 5) {
+    vec3 velocity = cells[id].velocity.xyz;
+    vec3 diffusion = vec3(0);
+    for (int axis = 0; axis < 3; axis++) {
+      int lower = indexOf(pos - axes[axis]);
+      int upper = indexOf(pos + axes[axis]);
+      diffusion += cells[lower].initial.xyz + cells[upper].initial.xyz -
+                   2 * cells[id].initial.xyz;
+      velocity[axis] -= cells[id].pressure.x - cells[lower].pressure.x;
+    }
+    velocity += viscosity * diffusion;
+    for (int axis = 0; axis < 3; axis++)
+      if (wall(pos, axis))
+        velocity[axis] = 0;
+    cells[id].velocity.xyz = velocity;
+  }
+}

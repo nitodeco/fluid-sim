@@ -1,0 +1,125 @@
+#version 450
+#include "common.glsl"
+struct Pixel {
+  uint depth;
+  uint thickness;
+  float horizontal;
+  float smoothDepth;
+};
+layout(std430, binding = 2) buffer Pixels { Pixel pixels[]; };
+layout(std430, binding = 3) buffer Image { uint rgba[]; };
+const float farPlane = 200;
+int indexOf(ivec2 pos) {
+  pos = clamp(pos, ivec2(0), screen - 1);
+  return pos.x + screen.x * pos.y;
+}
+float depthAt(ivec2 pos, bool vertical) {
+  int id = indexOf(pos);
+  return vertical ? pixels[id].horizontal : uintBitsToFloat(pixels[id].depth);
+}
+float filterDepth(ivec2 pos, bool vertical) {
+  float center = depthAt(pos, vertical);
+  if (center == farPlane)
+    return center;
+  float sum = 0, total = 0;
+  for (int step = -8; step <= 8; step++) {
+    float sampleZ =
+        depthAt(pos + (vertical ? ivec2(0, step) : ivec2(step, 0)), vertical);
+    float diff = sampleZ - center;
+    float weight = exp(-0.035 * step * step - 0.28 * diff * diff);
+    sum += sampleZ * weight;
+    total += weight;
+  }
+  return sum / total;
+}
+float slope(ivec2 pos, ivec2 offset, float center) {
+  float left = center - pixels[indexOf(pos - offset)].smoothDepth;
+  float right = pixels[indexOf(pos + offset)].smoothDepth - center;
+  return abs(left) < abs(right) ? left : right;
+}
+vec3 environment(vec3 origin, vec3 ray) {
+  vec3 sky = mix(vec3(0.055, 0.091, 0.16), vec3(0.72, 0.87, 1),
+                 smoothstep(-0.2, 0.85, ray.y));
+  sky += vec3(3) *
+         smoothstep(0.966, 0.98, dot(ray, normalize(vec3(-0.4, 0.8, -0.25))));
+  if (ray.y >= -0.001)
+    return sky;
+  vec2 floorPos = (origin.xz + ray.xz * (1 - origin.y) / ray.y) -
+                  vec2(grid.x, grid.z) * 0.5;
+  vec2 edge = abs(floorPos) - vec2(grid.x, grid.z) * 0.5 + 1;
+  float border = max(edge.x, edge.y);
+  vec2 tile = abs(fract(floorPos / 4) - 0.5);
+  float line = smoothstep(0.473, 0.5, max(tile.x, tile.y));
+  vec3 floorColor = mix(vec3(0.41, 0.51, 0.6), vec3(0.2, 0.29, 0.39), line);
+  if (border > 0)
+    floorColor =
+        border < 0.24 ? vec3(0.82, 0.91, 1) : vec3(0.027, 0.045, 0.075);
+  return mix(floorColor, sky, smoothstep(28, 85, length(floorPos)));
+}
+void main() {
+  int id = int(gl_GlobalInvocationID.x);
+  vec3 back = vec3(sin(angle) * cos(elevation), sin(elevation),
+                   cos(angle) * cos(elevation));
+  vec3 right = vec3(cos(angle), 0, -sin(angle));
+  vec3 up = cross(back, right);
+  vec3 eye = vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) + back * 76;
+  float focal = 1.48 * screen.y;
+  vec2 center = 0.5 * vec2(screen);
+  if (pass == 1) {
+    if (id >= grid.w)
+      return;
+    vec3 rel = particles[id].position.xyz - eye;
+    float z = -dot(rel, back);
+    vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
+    float radius = 0.57 * focal / z;
+    int range = int(ceil(radius));
+    for (int y = -range; y <= range; y++)
+      for (int x = -range; x <= range; x++) {
+        ivec2 pos = ivec2(point) + ivec2(x, y);
+        vec2 offset = (vec2(pos) + 0.5 - point) * z / focal;
+        float square = 0.57 * 0.57 - dot(offset, offset);
+        if (square <= 0 || any(lessThan(pos, ivec2(0))) ||
+            any(greaterThanEqual(pos, screen)))
+          continue;
+        float dz = sqrt(square);
+        atomicMin(pixels[indexOf(pos)].depth, floatBitsToUint(z - dz));
+        atomicAdd(pixels[indexOf(pos)].thickness, uint(256 * dz));
+      }
+    return;
+  }
+  if (id >= screen.x * screen.y)
+    return;
+  ivec2 pos = ivec2(id % screen.x, id / screen.x);
+  if (pass == 0) {
+    pixels[id].depth = floatBitsToUint(farPlane);
+    pixels[id].thickness = 0;
+  } else if (pass == 2)
+    pixels[id].horizontal = filterDepth(pos, false);
+  else if (pass == 3)
+    pixels[id].smoothDepth = filterDepth(pos, true);
+  else if (pass == 4) {
+    vec2 uv = (vec2(pos) + 0.5 - center) / focal;
+    vec3 direction = right * uv.x - up * uv.y - back;
+    vec3 ray = normalize(direction);
+    float z = pixels[id].smoothDepth;
+    vec3 color = environment(eye, ray);
+    if (z < farPlane - 1) {
+      vec3 world = eye + direction * z;
+      vec3 dx = right * z / focal + direction * slope(pos, ivec2(1, 0), z);
+      vec3 dy = -up * z / focal + direction * slope(pos, ivec2(0, 1), z);
+      vec3 normal = normalize(cross(dy, dx));
+      vec3 reflection = reflect(ray, normal);
+      vec3 transmission = refract(ray, normal, 1 / 1.333);
+      float fresnel = 0.02 + 0.98 * pow(1 - clamp(dot(-ray, normal), 0, 1), 5);
+      vec3 attenuation = exp(-vec3(0.17, 0.047, 0.021) *
+                             float(pixels[id].thickness) * absorption / 800);
+      color = mix(vec3(0.006, 0.12, 0.22), environment(world, transmission),
+                  attenuation);
+      color = mix(color, environment(world, reflection), fresnel);
+      color +=
+          vec3(1.7) *
+          pow(max(0, dot(reflection, normalize(vec3(-0.4, 0.8, 0.3)))), 90);
+    }
+    rgba[id] = packUnorm4x8(vec4(pow(color.bgr, vec3(1 / 2.2)), 1));
+  }
+}
