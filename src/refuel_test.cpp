@@ -1,4 +1,4 @@
-#include "refuel.hpp"
+#include "refuel_display.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -40,6 +40,26 @@ int main(int argc, char **argv) try {
   require(stall.status() == "stalled", "Expected stall");
   stall.until(180);
   require(stall.model.state().rateKgS > 0, "Expected recovery");
+  auto initial = inventory(216, 155, 9.92);
+  require(std::abs(initial.fillPct - 5.0008) < .0001 &&
+              std::abs(initial.liquidKg + initial.vaporKg - 9.92) < 1e-10,
+          "Inventory inversion");
+  Panel fast(baseline.scenario), slow(baseline.scenario);
+  fast.advance(10);
+  slow.speed = 5;
+  for (int frame = 0; frame < 2400; frame++)
+    slow.advance(1. / 60);
+  require(std::abs(fast.run.model.state().transferredKg -
+                   slow.run.model.state().transferredKg) < 1e-8,
+          "Playback cadence");
+  Case small;
+  small.config.volumeL = .1;
+  small.config.targetPct = 6;
+  small.config.areaMM2 = 100;
+  Run quick(small);
+  quick.until(1);
+  require(quick.status() == "target" && quick.model.state().fillPct < 6.001,
+          "Target overshoot");
   Case test;
   test.config.sourceKg = .001;
   Run depleted(test);

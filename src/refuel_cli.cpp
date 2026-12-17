@@ -17,6 +17,78 @@ static void print(const Run &run) {
             << s.phaseKg << ',' << s.massErrorKg << ',' << s.energyErrorJ
             << '\n';
 }
+template <size_t N>
+static std::array<double, N> parseRow(const std::string &line) {
+  std::array<double, N> sample{};
+  std::string_view remaining = line;
+  for (auto &value : sample) {
+    auto comma = remaining.find(',');
+    if ((comma == remaining.npos) != (&value == &sample.back()))
+      throw std::invalid_argument("Wrong column count");
+    value = number(remaining.substr(0, comma));
+    if (comma != remaining.npos)
+      remaining.remove_prefix(comma + 1);
+  }
+
+  return sample;
+}
+static void replay(const std::string &spec, const std::string &path) {
+  auto scenario = readCase(spec);
+  if (!scenario.commands.empty())
+    throw std::invalid_argument(
+        "Replay requires a case without valve commands");
+  Run run(scenario);
+  std::ifstream input(path);
+  if (!input)
+    throw std::runtime_error("Cannot open " + path);
+  std::string line;
+  size_t count = 0;
+  double prior = -1, absoluteError = 0;
+  while (std::getline(input, line)) {
+    if (line.ends_with('\r'))
+      line.pop_back();
+    if (++count == 1) {
+      if (line != "time_s,inlet_kpa,inlet_k,flow_kg_s,receiver_kpa")
+        throw std::invalid_argument(
+            "Expected time_s,inlet_kpa,inlet_k,flow_kg_s,receiver_kpa");
+      std::cout << "time_s,measured_kpa,predicted_kpa,error_kpa,fill_pct,wall_"
+                   "k,transferred_kg,mass_error_kg,energy_error_j\n";
+      continue;
+    }
+    try {
+      auto [time, pressure, temperature, flow, observed] = parseRow<5>(line);
+      if ((count == 2 && time != 0) || time <= prior ||
+          time > scenario.config.durationS ||
+          pressure < nitrogen(temperature).pressure * .001 ||
+          temperature > 123.5 || pressure > 3000 || flow < 0 || flow > 1000 ||
+          observed <= 0)
+        throw std::invalid_argument(
+            "Invalid time, pressure, flow or inlet phase");
+      run.until(time);
+      auto &state = run.model.state();
+      if (std::abs(time - state.timeS) > 1e-8 ||
+          run.status().starts_with("outside"))
+        throw std::runtime_error("Replay stopped early: " + run.status() +
+                                 " at " + std::to_string(state.timeS) + " s");
+      double error = state.pressureKPa - observed;
+      if (count > 2)
+        absoluteError += std::abs(error);
+      std::cout << time << ',' << observed << ',' << state.pressureKPa << ','
+                << error << ',' << state.fillPct << ',' << state.wallK << ','
+                << state.transferredKg << ',' << state.massErrorKg << ','
+                << state.energyErrorJ << '\n';
+      run.inlet = {time, pressure, temperature, 100, flow};
+      prior = time;
+    } catch (const std::exception &e) {
+      throw std::runtime_error(path + ":" + std::to_string(count) + ": " +
+                               e.what());
+    }
+  }
+  if (count < 3 || input.bad() || !std::cout)
+    throw std::runtime_error("Need at least two measurements and valid I/O");
+  std::cerr << "Pressure MAE excluding initial sample (kPa): "
+            << absoluteError / (count - 2) << '\n';
+}
 static void audit(double volume, const std::string &path) {
   std::ifstream input(path);
   if (!input)
@@ -37,16 +109,7 @@ static void audit(double volume, const std::string &path) {
       continue;
     }
     try {
-      std::array<double, 4> sample{};
-      std::string_view remaining = line;
-      for (auto &value : sample) {
-        auto comma = remaining.find(',');
-        if ((comma == remaining.npos) != (&value == &sample.back()))
-          throw std::invalid_argument("Expected four columns");
-        value = number(remaining.substr(0, comma));
-        if (comma != remaining.npos)
-          remaining.remove_prefix(comma + 1);
-      }
+      auto sample = parseRow<4>(line);
       auto [time, pressure, mass, source] = sample;
       if (time < 0 || time <= prior || source < 0)
         throw std::invalid_argument("Invalid timestamp or mass");
@@ -78,7 +141,12 @@ int main(int argc, char **argv) try {
   if (arg == "--help") {
     std::cout << "refuel [CASE] [output_interval_s] > series.csv\nrefuel "
                  "--inventory volume_l absolute_kpa liquid_volume_pct\nrefuel "
-                 "--audit volume_l measurements.csv\n";
+                 "--replay CASE replay.csv\nrefuel --audit volume_l "
+                 "measurements.csv\n";
+    return 0;
+  }
+  if (arg == "--replay" && argc == 4) {
+    replay(argv[2], argv[3]);
     return 0;
   }
   if (arg == "--audit" && argc == 4) {

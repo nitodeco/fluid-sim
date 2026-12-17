@@ -35,12 +35,12 @@ double saturationK(double pressureKPa) {
 void Config::validate() const {
   saturationK(initialKPa);
   if (!(volumeL >= .1 && volumeL <= 1e5 && sourceKg > 0 && sourceKg <= 1e5 &&
-        supplyKPa >= nitrogen(inletK).pressure / 1000 && supplyKPa <= 3000 &&
-        fillPct > 0 && fillPct < targetPct && targetPct <= 99 && wallK >= 65 &&
-        wallK <= 350 && capacityJK > 0 && capacityJK <= 1e8 &&
-        conductanceWK >= 0 && conductanceWK <= 1e6 && heatW >= 0 &&
-        heatW <= 1e6 && lineW >= 0 && lineW <= 1e6 && areaMM2 > 0 &&
-        areaMM2 <= 10000 && valvePct >= 0 && valvePct <= 100 &&
+        inletK <= 123.5 && supplyKPa >= nitrogen(inletK).pressure * .001 &&
+        supplyKPa <= 3000 && fillPct > 0 && fillPct < targetPct &&
+        targetPct <= 99 && wallK >= 65 && wallK <= 350 && capacityJK > 0 &&
+        capacityJK <= 1e8 && conductanceWK >= 0 && conductanceWK <= 1e6 &&
+        heatW >= 0 && heatW <= 1e6 && lineW >= 0 && lineW <= 1e6 &&
+        areaMM2 > 0 && areaMM2 <= 10000 && valvePct >= 0 && valvePct <= 100 &&
         limitKPa > initialKPa && limitKPa <= 3000 && durationS > 0 &&
         durationS <= 86400 && stepS >= .0001 && stepS <= 1 &&
         durationS / stepS <= 2e7 && stepS * conductanceWK <= .2 * capacityJK))
@@ -82,23 +82,70 @@ Inventory inventory(double volumeL, double pressureKPa, double totalKg) {
   return {phase.liquid, phase.vapor,
           100 * phase.liquid / (n.liquidDensity * volumeL * .001), temperature};
 }
+struct Liquid {
+  double density, enthalpy;
+};
+static Liquid supply(Boundary inlet) {
+  static constexpr Liquid samples[] = {
+#include "inlet.inc"
+  };
+  static_assert(std::size(samples) == 235 * 17);
+  double saturation = nitrogen(inlet.temperatureK).pressure;
+  double column = std::clamp(16 * (1000 * inlet.pressureKPa - saturation) /
+                                 (3e6 - saturation),
+                             0., 16.);
+  double row = 4 * (inlet.temperatureK - 65);
+  int base = std::min(int(row), 233), offset = std::min(int(column), 15);
+  auto interpolate = [](Liquid a, Liquid b, double weight) {
+    return Liquid{std::lerp(a.density, b.density, weight),
+                  std::lerp(a.enthalpy, b.enthalpy, weight)};
+  };
+  auto at = [&](int index) {
+    int i = index * 17 + offset;
+    return interpolate(samples[i], samples[i + 1], column - offset);
+  };
+  return interpolate(at(base), at(base + 1), row - base);
+}
 void Transfer::advance(double seconds, Boundary inlet) {
+  if (!stop.empty())
+    return;
+  Transfer trial = *this;
+  trial.integrate(seconds, inlet);
+  if (seconds > 1e-8 &&
+      ((!trial.stop.empty() && trial.stop != "depleted") ||
+       std::abs(trial.now.temperatureK - now.temperatureK) > .15 ||
+       std::abs(trial.now.fillPct - now.fillPct) > .4 ||
+       (inlet.measuredKgS < 0 && now.pressureKPa < inlet.pressureKPa &&
+        trial.now.pressureKPa > inlet.pressureKPa))) {
+    advance(.5 * seconds, inlet);
+    advance(.5 * seconds, inlet);
+    return;
+  }
+  *this = std::move(trial);
+}
+void Transfer::integrate(double seconds, Boundary inlet) {
   if (!stop.empty())
     return;
   auto n = nitrogen(inlet.temperatureK);
   if (!(seconds > 0 && seconds <= config.stepS * 1.000001 &&
         inlet.pressureKPa >= n.pressure * .001 && inlet.pressureKPa <= 3000 &&
+        inlet.temperatureK <= 123.5 &&
+        (inlet.measuredKgS == -1 ||
+         (inlet.measuredKgS >= 0 && inlet.measuredKgS <= 1000)) &&
         inlet.valvePct >= 0 && inlet.valvePct <= 100))
     throw std::invalid_argument("Invalid time step or liquid supply boundary");
   auto &c = config;
   double dp = 1000 * std::max(0., inlet.pressureKPa - now.pressureKPa);
-  double rate = c.areaMM2 * 1e-6 * inlet.valvePct * .01 *
-                std::sqrt(2 * n.liquidDensity * dp);
+  auto liquid = supply(inlet);
+  double rate = inlet.measuredKgS >= 0
+                    ? inlet.measuredKgS
+                    : c.areaMM2 * 1e-6 * inlet.valvePct * .01 *
+                          std::sqrt(2 * liquid.density * dp);
   double dt = rate > 0 ? std::min(seconds, now.remainingKg / rate) : seconds;
   const double volume = c.volumeL * .001;
   // Rigid receiver: inlet enthalpy includes flow work. The line deposits
   // heat only while flowing. Positive wall flux heats the nitrogen.
-  double h = n.liquidEnergy + inlet.pressureKPa * 1000 / n.liquidDensity;
+  double h = liquid.enthalpy;
   double power = rate * h + (rate > 0 ? c.lineW : 0);
   double wallFlux = c.conductanceWK * (now.wallK - now.temperatureK);
   double mass = startMass + now.transferredKg + rate * dt;

@@ -65,7 +65,7 @@ Case readCase(const std::string &path) {
           return result;
         };
         Boundary cmd{next(), next(), next(), number(arg)};
-        if (cmd.timeS < 0 ||
+        if (cmd.timeS < 0 || cmd.temperatureK > 123.5 ||
             (!run.commands.empty() && cmd.timeS <= run.commands.back().timeS) ||
             cmd.pressureKPa < nitrogen(cmd.temperatureK).pressure * .001 ||
             cmd.pressureKPa > 3000 || cmd.valvePct < 0 || cmd.valvePct > 100)

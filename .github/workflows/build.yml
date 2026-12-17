@@ -20,3 +20,7 @@ jobs:
         run: cmake --build build/release
       - name: Check CLI
         run: ./build/release/fluid --help
+      - name: Test nitrogen transfer and reproduce ground comparison
+        run: |
+          ctest --test-dir build/release --output-on-failure -R '^transfer_(balance|audit|replay|invalid_input)$'
+          python3 tools/cryote.py build/release/refuel

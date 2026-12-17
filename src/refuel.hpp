@@ -13,6 +13,7 @@ struct Config {
 };
 struct Boundary {
   double timeS, pressureKPa, temperatureK, valvePct;
+  double measuredKgS = -1;
 };
 struct Case {
   Config config;
@@ -37,6 +38,7 @@ class Transfer {
   double startMass, startEnergy, energy, supplied = 0;
   State now{};
   std::string stop;
+  void integrate(double seconds, Boundary inlet);
 
 public:
   explicit Transfer(const Config &);
