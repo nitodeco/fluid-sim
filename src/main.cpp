@@ -797,8 +797,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                  (settings.grid[0] + settings.grid[1]) *
                          (settings.grid[2] + settings.grid[1]) *
                          sizeof(uint32_t) +
-                     (lab ? pixelCount * sizeof(uint32_t) : 0) +
-                     (fill ? 2 * pixelCount * sizeof(uint32_t) : 0)),
+                     (lab ? pixelCount * sizeof(uint32_t) : 0)),
         allocate(*device, gpu,
                  settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
         allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
@@ -819,7 +818,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                  sizeof(BubbleLedger) + (fill ? bubbleSlots * 32 : 0)),
         allocate(*device, gpu, fill ? cellCount * 48 : 16),
         allocate(*device, gpu, fill ? cellCount * 16 : 16),
-        allocate(*device, gpu, fill ? cellCount * 4 : 16)};
+        allocate(*device, gpu, fill ? (2 * cellCount + 6) * 4 : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
@@ -1564,6 +1563,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
             dispatch(9, mistSlots);
           if (fill && pass == 1) {
             dispatch(11, bubbleSlots);
+            dispatch(13, cellCount);
             dispatch(10, bubbleSlots);
           }
           if (breakdown && (pass == 1 || pass == 5)) {

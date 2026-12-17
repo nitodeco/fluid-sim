@@ -100,6 +100,61 @@ float slope(ivec2 pos, ivec2 offset, float center) {
 #include "optics.glsl"
 #ifdef FILL_TANK
 #include "anisotropy.glsl"
+vec2 bubbleField(vec3 p) {
+  vec3 coord = clamp(p - .5, vec3(0), vec3(grid.xyz) - 1.001);
+  ivec3 cell = ivec3(coord);
+  vec3 f = fract(coord);
+  int lit = grid.x * grid.y * grid.z;
+  vec2 total = vec2(0);
+  for (int corner = 0; corner < 8; corner++) {
+    ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+    ivec3 near = min(cell + offset, grid.xyz - 1);
+    vec3 weights = mix(1. - f, f, vec3(offset));
+    total +=
+        weights.x * weights.y * weights.z *
+        unpackHalf2x16(bubbleOpticalDepth[lit + near.x +
+                                          grid.x * (near.y + grid.y * near.z)]);
+  }
+  return total;
+}
+// Single-scattering march through the bubble plume along the refracted ray,
+// limited to the plume's bounding box and the liquid.
+vec3 bubblePlume(vec3 entry, vec3 ray, vec3 color) {
+  uint bounds = uint(grid.x * grid.y * grid.z) * 2u;
+  vec3 low = vec3(bubbleOpticalDepth[bounds], bubbleOpticalDepth[bounds + 1],
+                  bubbleOpticalDepth[bounds + 2]) -
+             .5,
+       high =
+           vec3(bubbleOpticalDepth[bounds + 3], bubbleOpticalDepth[bounds + 4],
+                bubbleOpticalDepth[bounds + 5]) +
+           1.5;
+  if (any(greaterThan(low, high)))
+    return color;
+  vec3 inverse = 1. / (abs(ray) + 1e-6) * sign(ray + 1e-9);
+  vec3 near = (low - entry) * inverse, far = (high - entry) * inverse;
+  float start = max(
+      0., max(max(min(near.x, far.x), min(near.y, far.y)), min(near.z, far.z)));
+  float end = min(min(max(near.x, far.x), max(near.y, far.y)),
+                  min(max(near.z, far.z), 40.));
+  if (end <= start)
+    return color;
+  const float stride = .6;
+  float transmittance = 1., lit = 0.;
+  for (float t = start + .5 * stride; t < end && transmittance > .01;
+       t += stride) {
+    vec3 p = entry + ray * t;
+    if (fill(p) < .25)
+      break;
+    vec2 field = bubbleField(p);
+    float absorbed = 1. - exp(-field.x * stride);
+    lit += transmittance * absorbed * field.y;
+    transmittance *= 1. - absorbed;
+  }
+  // Bubbles scatter the key light that reaches them and diffuse room light,
+  // tinted by the surrounding water.
+  return color * transmittance + vec3(.08, .13, .17) * (1. - transmittance) +
+         keyRadiance * vec3(.62, .8, .88) * lit;
+}
 #endif
 
 #include "landscape.glsl"
@@ -196,7 +251,9 @@ void main() {
     return;
   }
   if (pass == 11) {
-    // Deposit each submerged parcel's optical depth across one cell.
+    // Deposit each submerged parcel's extinction into its cell: twice the
+    // geometric cross-section of its bubbles, which are much larger than the
+    // wavelength, per cell length of travel.
     if (id >= bubbleSlots || bubbles[id].point.w <= 0.)
       return;
     vec4 point = bubbles[id].point, shape = bubbles[id].shape;
@@ -204,14 +261,53 @@ void main() {
     atomicAdd(bubbleOpticalDepth[cell.x + grid.x * (cell.y + grid.y * cell.z)],
               uint(1000. * shape.y * 1.570796 * shape.x * shape.x /
                    (cellMeters * cellMeters)));
+    uint bounds = uint(grid.x * grid.y * grid.z) * 2u;
+    for (int axis = 0; axis < 3; axis++) {
+      atomicMin(bubbleOpticalDepth[bounds + axis], uint(cell[axis]));
+      atomicMax(bubbleOpticalDepth[bounds + 3 + axis], uint(cell[axis]));
+    }
+    return;
+  }
+  if (pass == 13) {
+    // Smooth each cell's extinction and light it once: key light reaches it
+    // through the water and the bubbles toward the light.
+    int cellCount = grid.x * grid.y * grid.z;
+    if (id >= cellCount)
+      return;
+    ivec3 cell =
+        ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
+    float smoothed = 0;
+    for (int z = -1; z <= 1; z++)
+      for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+          ivec3 near = clamp(cell + ivec3(x, y, z), ivec3(0), grid.xyz - 1);
+          smoothed +=
+              float((2 - abs(x)) * (2 - abs(y)) * (2 - abs(z))) *
+              float(bubbleOpticalDepth[near.x +
+                                       grid.x * (near.y + grid.y * near.z)]);
+        }
+    smoothed /= 64000.;
+    float bubblesAbove = 0, waterAbove = 0;
+    if (smoothed > 0.)
+      for (int k = 1; k <= 14; k++) {
+        vec3 probe = vec3(cell) + .5 + keyDirection * (float(k) - .5);
+        if (any(lessThan(probe, vec3(1))) ||
+            any(greaterThanEqual(probe, vec3(grid.xyz) - 1.)))
+          break;
+        ivec3 near = ivec3(probe);
+        bubblesAbove +=
+            float(bubbleOpticalDepth[near.x +
+                                     grid.x * (near.y + grid.y * near.z)]) /
+            1000.;
+        waterAbove += fill(probe);
+      }
+    bubbleOpticalDepth[cellCount + id] = packHalf2x16(
+        vec2(smoothed, exp(-bubblesAbove - .2 * waterAbove * cellMeters)));
     return;
   }
   if (pass == 10) {
-    // Bubble parcels. Submerged parcels add optical depth from their
-    // extinction cross-section, twice the geometric area for bubbles much
-    // larger than the wavelength. Surfaced parcels cover the area their
-    // bubbles occupy as a raft.
-    if (id >= bubbleSlots || bubbles[id].point.w == 0.)
+    // Surfaced parcels cover the area their bubbles occupy as a raft.
+    if (id >= bubbleSlots || bubbles[id].point.w >= 0.)
       return;
     vec4 point = bubbles[id].point, shape = bubbles[id].shape;
     vec3 offset = point.xyz - eye;
@@ -220,51 +316,20 @@ void main() {
       return;
     vec2 projected =
         center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
-    float pixelMeters = depth * cellMeters / focal;
-    // A parcel's bubbles occupy about half a cell around its centre.
-    float spread = point.w < 0.
-                       ? min(sqrt(shape.y) * .5 * shape.x / pixelMeters, 10.)
-                       : clamp(.45 * focal / depth, 1.2, 5.);
-    int extent = int(ceil(point.w < 0. ? spread : 2.4 * spread));
-    float opticalDepth =
-        shape.y * 1.570796 * shape.x * shape.x /
-        (pixelMeters * pixelMeters * 6.283185 * spread * spread);
-    uint underwater = uint(hazeOffset() + screen.x * screen.y);
-    // Single scattering: key light reaching the parcel through the water and
-    // the bubbles above it.
-    float bubblesAbove = 0, waterAbove = 0;
-    for (int k = 1; k <= 14; k++) {
-      vec3 probe = point.xyz + keyDirection * (float(k) - .5);
-      if (any(lessThan(probe, vec3(1))) ||
-          any(greaterThanEqual(probe, vec3(grid.xyz) - 1.)))
-        break;
-      ivec3 cell = ivec3(probe);
-      bubblesAbove +=
-          float(bubbleOpticalDepth[cell.x +
-                                   grid.x * (cell.y + grid.y * cell.z)]) /
-          1000.;
-      waterAbove += fill(probe);
-    }
-    float lit = exp(-bubblesAbove - .2 * waterAbove * cellMeters);
+    float spread =
+        min(sqrt(shape.y) * .5 * shape.x * focal / (depth * cellMeters), 6.);
+    int extent = int(ceil(spread));
     for (int y = -extent; y <= extent; y++)
       for (int x = -extent; x <= extent; x++) {
         ivec2 pixel = ivec2(projected) + ivec2(x, y);
+        vec2 delta = vec2(pixel) + .5 - projected;
         if (any(lessThan(pixel, ivec2(0))) ||
             any(greaterThanEqual(pixel, screen)) ||
+            dot(delta, delta) > spread * spread ||
             depth > terrainSample(pixel / terrainStride).w)
           continue;
-        vec2 delta = vec2(pixel) + .5 - projected;
-        float squared = dot(delta, delta);
-        if (point.w < 0.) {
-          if (squared <= spread * spread)
-            atomicMin(pixels[indexOf(pixel)].spray,
-                      (floatBitsToUint(depth - .2) & 0xffffff00u) | 60u);
-        } else {
-          float share = opticalDepth * exp(-.5 * squared / (spread * spread));
-          atomicAdd(columns[underwater + indexOf(pixel)], uint(1000. * share));
-          atomicAdd(columns[underwater + screen.x * screen.y + indexOf(pixel)],
-                    uint(1000. * share * lit));
-        }
+        atomicMin(pixels[indexOf(pixel)].spray,
+                  (floatBitsToUint(depth - .2) & 0xffffff00u) | 60u);
       }
     return;
   }
@@ -424,10 +489,11 @@ void main() {
     if (scene >= falls)
       columns[hazeOffset() + id] = 0;
 #ifdef FILL_TANK
-    columns[hazeOffset() + screen.x * screen.y + id] = 0;
-    columns[hazeOffset() + 2 * screen.x * screen.y + id] = 0;
     if (id < grid.x * grid.y * grid.z)
       bubbleOpticalDepth[id] = 0;
+    if (id < 6)
+      bubbleOpticalDepth[grid.x * grid.y * grid.z * 2 + id] =
+          id < 3 ? 0xffffffffu : 0u;
 #endif
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
@@ -496,16 +562,8 @@ void main() {
         }
       }
 #ifdef FILL_TANK
-      float bubbleDepth =
-          float(columns[hazeOffset() + screen.x * screen.y + id]) / 1000.;
-      float litDepth =
-          float(columns[hazeOffset() + 2 * screen.x * screen.y + id]) / 1000.;
-      // Bubbles scatter the key light that reaches them plus diffuse light
-      // from the room, both tinted by the surrounding water.
-      vec3 scattered = vec3(.08, .13, .17) + keyRadiance * vec3(.62, .8, .88) *
-                                                 litDepth /
-                                                 max(bubbleDepth, 1e-4);
-      color = mix(color, scattered, 1. - exp(-bubbleDepth));
+      color =
+          bubblePlume(world, refract(ray, normal, 1 / refractiveIndex), color);
 #endif
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
