@@ -1,0 +1,38 @@
+const int riverScene = 1;
+const int damScene = 2;
+const float damX = 46;
+const float sill = 8;
+const float gateHalfWidth = 6;
+const float gateLift = 12;
+const float damTop = 24;
+layout(std430, binding = 10) buffer Landscape {
+  uint outflow;
+  uint crossings;
+  uint closedLeaks;
+  uint padding;
+  vec2 terrainPixels[];
+};
+float bend(float x) {
+  return 20 + 4.3 * sin((x - damX) * 0.084) * smoothstep(4, 17, abs(x - damX));
+}
+float riverFloor(float x) {
+  return sill + 0.073 * max(0, 42 - x) - 0.081 * max(0, x - 50);
+}
+float bed(vec2 p) {
+  float side = abs(p.y - bend(p.x));
+  float width = 5.8 + 1.15 * sin(p.x * 0.17);
+  float bank = max(0, side - width);
+  float shoal = 0.45 * sin(p.x * 0.48 + p.y * 0.32) * sin(p.y * 0.81);
+  float rise = bank * (0.62 + 0.078 * min(bank, 11));
+  float natural = rise + shoal +
+                  1.3 * sin(p.x * 0.28 + p.y * 0.39) * smoothstep(1, 7, bank);
+  if (scene == damScene) {
+    float basin = max(0, abs(p.y - 20) - 10);
+    natural = mix(1.65 * basin, natural, smoothstep(49, 62, p.x));
+  }
+  return max(1.2, riverFloor(p.x) + natural);
+}
+bool passage(vec3 p) {
+  return abs(p.z - 20) < gateHalfWidth && p.y < sill + gateOpen * gateLift &&
+         gateOpen > 0;
+}

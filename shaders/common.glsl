@@ -18,6 +18,8 @@ layout(push_constant) uniform Settings {
   float force, zoom;
   int samplesPerCell;
   float simulationSeconds;
+  int scene;
+  float gateOpen;
 };
 
 mat3 cameraBasis() {
@@ -27,7 +29,9 @@ mat3 cameraBasis() {
   return mat3(right, cross(back, right), back);
 }
 vec3 cameraEye(vec3 back) {
-  return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) + back * (7.6 / cellMeters);
+  return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) +
+         back * (scene == 0 ? 7.6 / cellMeters : 131.0);
 }
 float focalLength() { return 1.48 * screen.y * zoom; }
 float surfaceRadius() { return samplesPerCell > 8 ? 0.31 : 0.57; }
+#include "valley.glsl"
