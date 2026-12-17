@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_control_flow_attributes : require
 #include "common.glsl"
 struct Cell {
   ivec4 momentum;
@@ -20,14 +21,15 @@ void transfer(int id, bool scatter) {
   vec3 velocity = particles[id].velocity.xyz;
   if (scatter)
     atomicAdd(cells[indexOf(ivec3(pos))].weights.w, 1);
-  for (int axis = 0; axis < 3; axis++) {
+  [[unroll]] for (int axis = 0; axis < 3; axis++) {
     // Each component lives on the lower face perpendicular to its axis.
     vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
     vec3 fraction = fract(face);
     float pic = 0, delta = 0, total = 0;
-    for (int corner = 0; corner < 8; corner++) {
+    [[unroll]] for (int corner = 0; corner < 8; corner++) {
       ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
-      int neighbor = indexOf(ivec3(floor(face)) + offset);
+      ivec3 node = ivec3(face) + offset;
+      int neighbor = node.x + grid.x * (node.y + grid.y * node.z);
       vec3 factors = mix(1 - fraction, fraction, vec3(offset));
       float weight = factors.x * factors.y * factors.z;
       if (scatter) {
