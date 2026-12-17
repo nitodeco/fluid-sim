@@ -192,6 +192,52 @@ void checkPressure(Device device, DeviceMemory memory, int cellCount) {
   if (!std::isfinite(rms) || rms > maxResidualPerSecond)
     throw std::runtime_error("Invalid pressure residual");
 }
+// Hydrostatic check for the glass tank. Away from the jet the solved pressure
+// should grow by rho g per metre of depth. Pressures are impulses in cell
+// units, so p = p_code rho dx^2 / dt. Frames are pooled because the jet keeps
+// the tank sloshing.
+struct HydrostaticFit {
+  double sumY = 0, sumP = 0, sumYY = 0, sumYP = 0;
+  int samples = 0;
+  void add(Device device, DeviceMemory memory, const Settings &settings,
+           double lastDt) {
+    auto cells = static_cast<const GridCell *>(
+        device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+    const auto &[nx, ny, nz, unused] = settings.grid;
+    const double toPascal = settings.material.densityKgM3 * settings.spacing *
+                            settings.spacing / lastDt;
+    for (int z = 8; z <= 16; z++)
+      for (int x = 32; x <= 40; x++) {
+        int top = 0;
+        for (int y = 1; y < ny - 1; y++)
+          if (cells[x + nx * (y + ny * z)].weights[3] > 0)
+            top = y;
+        for (int y = 2; y < top - 2; y++) {
+          const double heightM = (y + .5) * settings.spacing;
+          const double pascal =
+              cells[x + nx * (y + ny * z)].initial[3] * toPascal;
+          sumY += heightM;
+          sumP += pascal;
+          sumYY += heightM * heightM;
+          sumYP += heightM * pascal;
+          samples++;
+        }
+      }
+    device.unmapMemory(memory);
+  }
+  void check(double densityKgM3) const {
+    if (samples < 1000)
+      throw std::runtime_error("Too little water for the hydrostatic check");
+    const double gradient =
+        (samples * sumYP - sumY * sumP) / (samples * sumYY - sumY * sumY);
+    const double expected = -densityKgM3 * 9.81;
+    std::cout << "Hydrostatic gradient " << gradient << " Pa/m, expected "
+              << expected << " (" << 100 * (gradient / expected - 1)
+              << "% error)\n";
+    if (std::abs(gradient / expected - 1) > .1)
+      throw std::runtime_error("Hydrostatic pressure off by more than 10%");
+  }
+};
 struct PackedParticle {
   uint32_t xy, yz;
   int16_t velocity[4];
@@ -229,7 +275,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
   std::array<std::pair<double, int>, 20> fallProfile{};
-  double pipeSpeed = 0;
+  double pipeSpeed = 0, sheetX = 0, sheetXX = 0;
   int pipeParticles = 0;
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
@@ -241,6 +287,8 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     if (settings.scene == Scene::Fill && p.position[0] < 14 &&
         p.position[1] > 26 && p.position[1] < 27 && p.velocity[1] < 0) {
       fallSpeed -= p.velocity[1] * settings.spacing;
+      sheetX += p.position[0];
+      sheetXX += p.position[0] * p.position[0];
       ++falling;
     }
     if (settings.scene == Scene::Fill && p.position[0] > 44.5 &&
@@ -278,9 +326,17 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     meanY += p.position[1] / count;
   }
   device.unmapMemory(memory);
-  if (falling)
+  if (falling) {
+    // A free sheet keeps the nozzle's flux per unit width, 0.162 m2/s, so its
+    // thickness falls as 1/v. Particles sample the sheet uniformly.
+    const double meanX = sheetX / falling;
+    const double thicknessM =
+        std::sqrt(12 * std::max(0., sheetXX / falling - meanX * meanX)) *
+        settings.spacing;
     std::cout << "Sheet velocity at 44 cm drop " << fallSpeed / falling
-              << " m/s\n";
+              << " m/s, thickness " << 100 * thicknessM << " cm (continuity "
+              << 100 * .162 / (fallSpeed / falling) << " cm)\n";
+  }
   if (pipeParticles)
     std::cout << "Pipe holds " << pipeParticles << " particles at mean "
               << pipeSpeed / pipeParticles << " m/s along x\n";
@@ -295,11 +351,16 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     }
   if (settings.scene == Scene::Fill && settings.simulationSeconds >= .5f &&
       settings.simulationSeconds <= 2.1f) {
-    const double freeFallSpeed = std::sqrt(.9 * .9 + 2 * 9.81 * .438);
-    if (!falling ||
-        std::abs(fallSpeed / falling - freeFallSpeed) > .2 * freeFallSpeed)
+    // Particles leave the slot 0.2 cells below the lip at 0.9 m/s and are
+    // sampled 6.5 to 7.5 cells further down.
+    const double freeFallSpeed =
+        std::sqrt(.9 * .9 + 2 * 9.81 * (33.74 - 26.5) * settings.spacing);
+    const double departure = fallSpeed / falling / freeFallSpeed - 1;
+    std::cout << "Free-fall reference " << freeFallSpeed << " m/s, departure "
+              << 100 * departure << "%\n";
+    if (!falling || std::abs(departure) > .08)
       throw std::runtime_error(
-          "Waterfall departure from free fall exceeds 20 percent");
+          "Waterfall departure from free fall exceeds 8 percent");
   }
   if (expected >= 0 && live != expected)
     throw std::runtime_error("Particle budget mismatch");
@@ -848,7 +909,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   double fillSeconds = 0, emissionTarget = 0;
   uint64_t emittedParticles = 0;
   int consumedSinceSort = 0, fillSubsteps = 0;
-  uint32_t steadyStart = 0;
+  uint32_t steadyStart = 0, exitedAt40 = 0;
+  double lastSubstepDt = 1. / 120;
+  HydrostaticFit hydrostatic;
   bool spaceHeld = false, waterHeld = false, waterClock = false;
   auto previous = start;
   double accumulated = 0;
@@ -1418,6 +1481,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (int substep = 0; substep < substepCount; substep++) {
         if (fill) {
           settings.dt = float(stepCount * baseDt / substepCount);
+          lastSubstepDt = settings.dt;
           settings.simulationSeconds = float(fillSeconds);
           emissionTarget += nozzleParticlesPerSecond * settings.dt;
           settings.emissionBatch =
@@ -1561,14 +1625,28 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       if (!written)
         throw std::runtime_error("Time-lapse stream write failed");
     }
+    if (!window && fill && steps > 5760) {
+      queue.waitIdle();
+      hydrostatic.add(*device, *buffers[1].memory, settings, lastSubstepDt);
+    }
     if (!window && fill && steps > 0 && steps % 600 == 0) {
       queue.waitIdle();
       auto stats = *static_cast<const Mechanics *>(
           device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
       device->unmapMemory(*buffers[10].memory);
       const auto stored = stats.emissions - stats.outlet;
-      if (steps == 4800)
+      if (steps == 4800) {
         steadyStart = stored;
+        exitedAt40 = stats.outlet;
+      }
+      if (steps == 6000) {
+        const double particleM3 =
+            std::pow(double(settings.spacing), 3) / samples;
+        std::cout << "Discharge 40-50 s "
+                  << (stats.outlet - exitedAt40) * particleM3 / 10 * 1000
+                  << " L/s against inflow "
+                  << nozzleParticlesPerSecond * particleM3 * 1000 << " L/s\n";
+      }
       if (steps == 6000 &&
           std::abs(double(stored) - steadyStart) > 600 * samples)
         throw std::runtime_error("Tank storage still drifting after overflow");
@@ -1832,6 +1910,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           *buffers[2].memory, mode, settings, expected);
     if (!fill || steps > 1)
       checkPressure(*device, *buffers[1].memory, cellCount);
+    if (fill && steps >= 6000)
+      hydrostatic.check(settings.material.densityKgM3);
     if (invalidFlow)
       throw std::runtime_error("Invalid fill or drain");
   }
