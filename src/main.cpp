@@ -43,9 +43,11 @@ struct Settings {
   int terrainStride = 1;
   int raysPerAxis = 8, texelsPerAxis = 4;
   int calm = 0;
+  float targetX = 0, targetZ = 0, offshore = 0;
   bool packed() const { return samplesPerCell > 80; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
+static_assert(sizeof(Settings) <= 128);
 struct GridCell {
   int32_t momentum[4], weights[4];
   float initial[4], velocity[4];
@@ -306,7 +308,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   const bool bay = scene == Scene::Bay;
   Settings settings;
   if (samples == 0)
-    samples = scene == Scene::Tank ? 100 : scene == Scene::River ? 160 : 120;
+    samples = scene == Scene::Tank ? 100 : scene == Scene::Dam ? 120 : 160;
   const bool dense = samples > 8;
   settings.samplesPerCell = samples;
   settings.raysPerAxis = samples == 8000  ? 80
@@ -321,10 +323,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   const int bayRate = samples >= 800 ? 120 : samples == 160 ? 90 : 60;
   if (bay) {
     settings.calm = mode == "--bay-rest";
-    settings.grid[0] = 1536 * bayRate / 60;
+    settings.grid[0] = samples == 8000 ? 5120 : 1536 * bayRate / 60;
     settings.grid[1] = 1;
     settings.grid[2] = 1024 * bayRate / 60;
     settings.spacing = 30.f / bayRate;
+    settings.offshore = samples == 8000 ? 384.f : 256.f;
     settings.elevation = 0.49f;
     settings.angle = 0.28f;
     settings.samplesPerCell = 0;
@@ -438,7 +441,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                                       : sizeof(Particle));
   const auto limits = gpu.getProperties().limits;
   if (particleBytes > limits.maxStorageBufferRange ||
-      unsigned(count + 127) / 128 > limits.maxComputeWorkGroupCount[0])
+      unsigned((bay ? settings.grid[0] : count) + 127) / 128 >
+          limits.maxComputeWorkGroupCount[0] ||
+      (bay && unsigned(settings.grid[2]) > limits.maxComputeWorkGroupCount[1]))
     throw std::runtime_error(
         "Density exceeds GPU limits. Select a smaller preset.");
   constexpr int cellsPerSortBlock = 1024;
@@ -582,7 +587,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       settings.zoom = std::clamp(
           settings.zoom + cameraStep * (glfwGetKey(window, GLFW_KEY_EQUAL) -
                                         glfwGetKey(window, GLFW_KEY_MINUS)),
-          0.7f, 1.9f);
+          bay ? .32f : .7f, bay ? 3.f : 1.9f);
       if (replay) {
         float seconds = steps * settings.dt;
         settings.mouseX = 0.24f * std::sin(seconds * 2);
@@ -623,6 +628,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         initialize = true;
         settings.gateOpen = gate;
         steps = 0;
+        settings.targetX = settings.targetZ = 0;
         parity = 0;
         if (!bay)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
@@ -636,6 +642,22 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                    (glfwGetKey(window, GLFW_KEY_UP) -
                                     glfwGetKey(window, GLFW_KEY_DOWN)),
           0.1f, 1.45f);
+      if (bay) {
+        const float distance = 55.f * cameraStep / settings.zoom;
+        const float lateral = distance * (glfwGetKey(window, GLFW_KEY_L) -
+                                          glfwGetKey(window, GLFW_KEY_J));
+        const float forward = distance * (glfwGetKey(window, GLFW_KEY_I) -
+                                          glfwGetKey(window, GLFW_KEY_K));
+        const float sine = std::sin(settings.angle),
+                    cosine = std::cos(settings.angle);
+        const float limit = settings.grid[0] * settings.spacing * .38f;
+        settings.targetX =
+            std::clamp(settings.targetX + lateral * cosine - forward * sine,
+                       -limit, limit);
+        settings.targetZ =
+            std::clamp(settings.targetZ - lateral * sine - forward * cosine,
+                       -settings.offshore * .76f, 55.f);
+      }
       if (glfwGetKey(window, GLFW_KEY_1)) {
         settings.material = water;
         settings.absorption = 1;
@@ -664,8 +686,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
             title);
         if (bay)
           title = std::format(
-              "Bay | 768 x 512 m | {} | Mouse disturb | Arrows orbit | +/- "
+              "Bay | {} x {} m | {} | IJKL pan | Mouse disturb | Arrows orbit "
+              "| +/- "
               "zoom | R reset | Space pause | F1-F4 scenes",
+              settings.grid[0] * settings.spacing,
+              settings.grid[2] * settings.spacing,
               paused ? "Paused"
                      : std::format("{:.0f} FPS", titleFrames / seconds));
         else
@@ -724,7 +749,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     auto dispatch = [&](int pass, int items) {
       settings.pass = pass;
       cmd.pushConstants(*pipelineLayout, stage, 0, sizeof(settings), &settings);
-      cmd.dispatch((items + 127) / 128, 1, 1);
+      if (bay && pass != 2)
+        cmd.dispatch(settings.grid[0] / 128, settings.grid[2], 1);
+      else
+        cmd.dispatch((items + 127) / 128, 1, 1);
       if (gpuProfile) {
         queryLabels.push_back(currentPipeline + ":" + std::to_string(pass));
         cmd.writeTimestamp(PipelineStageFlagBits::eBottomOfPipe, *queries,
@@ -979,8 +1007,8 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
-             "  Bay grid spacing in metres: 0.5 default, 1/3 --fine, 0.25 "
-             "--high.\n"
+             "  Bay grid spacing in metres: 0.5 --light, 1/3 default, 0.25 "
+             "--high. --ultra spans 1280 x 512 m at 0.25 m.\n"
              "  Default particles per cell: tank 100, river 160, dam 120.\n"
              "  --light 8, --dense 80, --fine 160, --high 800, --ultra 8000.\n"
              "  High and ultra prioritize density over frame rate.\n"

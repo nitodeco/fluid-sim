@@ -3,8 +3,8 @@ vec3 column(int id) {
   return vec3(w.x + bottom[id].x, w.x, w.w);
 }
 vec3 surface(vec2 p, out vec2 slope) {
-  vec2 q = clamp(p / cellMeters + .5 * vec2(grid.xz) - .5, vec2(0),
-                 vec2(grid.xz) - 1.001);
+  vec2 q =
+      clamp(p / cellMeters + origin() - .5, vec2(0), vec2(grid.xz) - 1.001);
   int id = indexOf(ivec2(q));
   vec2 f = fract(q);
   vec3 a = column(id), b = column(id + 1), c = column(id + grid.x),
@@ -91,7 +91,8 @@ void shade(int id) {
         mix(color, mix(light, vec3(.87, .94, .96) * (.77 + .3 * bubbles), foam),
             smoothstep(.002, .12, w.y));
   }
-  float edge = max(abs(p.x) / 384., abs(p.y) / 256.);
+  vec2 extent = vec2(abs(p.x), -p.y) / (cellMeters * origin());
+  float edge = max(extent.x, extent.y);
   vec3 farColor = mix(vec3(.105, .27, .39), sky, smoothstep(-.19, .015, ray.y));
   color = mix(color, farColor, smoothstep(.73, 1., edge));
   color = mix(color, sky, .23 * smoothstep(85., 350., t));

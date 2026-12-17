@@ -17,6 +17,8 @@ layout(push_constant) uniform Settings {
   int terrainStride;
   int raysPerAxis, texelsPerAxis;
   int calm;
+  vec2 target;
+  float offshore;
 };
 
 mat3 cameraBasis() {
