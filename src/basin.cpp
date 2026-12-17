@@ -332,7 +332,9 @@ void Basin::advance(double supply, bool mobile, bool reverseExchange) {
   if (course.empty())
     route();
   years += yearStep;
-  if (mobile && transportLimit > 0)
+  if (mobile && transportLimit > 0 &&
+      std::any_of(scar.begin(), scar.begin() + coast * width,
+                  [](double h) { return h > 0; }))
     migrate();
   // Trapezoidal bankfull section, 60% flat bed, normal flow in SI.
   double slope = .00055 * spacing * coast / length(course);

@@ -74,7 +74,8 @@ int main(int argc, char **argv) try {
   }
   if (!raster.empty()) {
     std::ofstream out(raster);
-    out << "east_m,downstream_m,bed_m,estimated_depth_m,bed_change_m,activity_"
+    out << std::setprecision(12)
+        << "east_m,downstream_m,bed_m,estimated_depth_m,bed_change_m,activity_"
            "index\n";
     int i = 0;
     for (auto v : model.map()) {

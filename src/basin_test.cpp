@@ -50,6 +50,17 @@ int main() try {
               blocked.migration == 0 && blocked.landKm2 == 0 &&
               std::abs(blocked.errorM3) < 1e-6,
           "Supply bypassed entrainment threshold");
+  basin::Basin pulse;
+  pulse.advance(10);
+  auto loaded = pulse.stats();
+  require(loaded.upstreamStorageM3 > 0 && loaded.incisionM3 == 0,
+          "Excess feed incised an unformed channel");
+  pulse.advance(0);
+  auto released = pulse.stats();
+  require(released.upstreamStorageM3 < loaded.upstreamStorageM3 &&
+              released.sedimentM3 == loaded.sedimentM3 &&
+              released.migration == 0 && std::abs(released.errorM3) < 1e-5,
+          "Stored pulse did not drain conservatively");
   double maxStage = start.depth;
   for (int i = 1; i < 50 * basin::stepsPerYear; i++) {
     evolving.advance();
