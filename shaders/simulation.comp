@@ -158,6 +158,12 @@ void transfer(int id, bool scatter) {
                                  : ((exposed || outer) ? surfaceRadius() : 0.0);
   if (pos.y < 2.0)
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
+  if (scene == 0) {
+    vec2 gap = min(pos.xz, vec2(grid.xz) - pos.xz);
+    vec2 drag = mix(vec2(0.82), vec2(1), clamp(gap - 1, 0, 1));
+    velocity.yz *= drag.x;
+    velocity.xy *= drag.y;
+  }
   if (scene != 0 && !spray && (mask & 4) != 0)
     particles[id].position.w = surfaceRadius();
   else if (samplesPerCell > 8 && !outer && occupancy > 64)

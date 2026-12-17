@@ -657,6 +657,19 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       cmd.end();
       queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), fence);
     }
+    if (!window && !valley && dense && mode == "--settle" && steps == 336) {
+      queue.waitIdle();
+      auto particles = static_cast<const Particle *>(
+          device->mapMemory(*buffers[0].memory, 0, VK_WHOLE_SIZE));
+      auto pinned = std::count_if(particles, particles + count,
+                                  [](const Particle &particle) {
+                                    return particle.position[1] > ny - 1.11f;
+                                  });
+      device->unmapMemory(*buffers[0].memory);
+      std::cout << "Ceiling contact after rebound " << pinned << "\n";
+      if (pinned > count / 1000)
+        throw std::runtime_error("Water stuck to ceiling");
+    }
     slot = (slot + 1) % slots;
     if (breakdown)
       queue.waitIdle();

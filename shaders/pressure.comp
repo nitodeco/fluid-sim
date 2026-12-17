@@ -14,5 +14,7 @@ void main() {
               pressure[id - grid.x].x + pressure[id + grid.x].x +
               pressure[id - plane].x + pressure[id + plane].x;
   float target = (sum - pressure[id].z) * pressure[id].w;
-  pressure[id].x += 1.65 * (target - pressure[id].x);
+  float updated = pressure[id].x + 1.65 * (target - pressure[id].x);
+  // A ceiling can push the fluid down but cannot hold it up by suction.
+  pressure[id].x = row % grid.y == grid.y - 2 ? max(0, updated) : updated;
 }
