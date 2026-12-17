@@ -2,7 +2,7 @@
 #include "common.glsl"
 struct Pixel {
   uint depth;
-  uint thickness;
+  uint backDepth;
   float horizontal;
   float smoothDepth;
 };
@@ -66,7 +66,7 @@ void main() {
   float focal = 1.48 * screen.y;
   vec2 center = 0.5 * vec2(screen);
   if (pass == 1) {
-    if (id >= grid.w)
+    if (id >= grid.w || particles[id].position.w == 0)
       return;
     vec3 rel = particles[id].position.xyz - eye;
     float z = -dot(rel, back);
@@ -83,7 +83,7 @@ void main() {
           continue;
         float dz = sqrt(square);
         atomicMin(pixels[indexOf(pos)].depth, floatBitsToUint(z - dz));
-        atomicAdd(pixels[indexOf(pos)].thickness, uint(256 * dz));
+        atomicMax(pixels[indexOf(pos)].backDepth, floatBitsToUint(z + dz));
       }
     return;
   }
@@ -92,7 +92,7 @@ void main() {
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
   if (pass == 0) {
     pixels[id].depth = floatBitsToUint(farPlane);
-    pixels[id].thickness = 0;
+    pixels[id].backDepth = 0;
   } else if (pass == 2)
     pixels[id].horizontal = filterDepth(pos, false);
   else if (pass == 3)
@@ -111,8 +111,9 @@ void main() {
       vec3 reflection = reflect(ray, normal);
       vec3 transmission = refract(ray, normal, 1 / 1.333);
       float fresnel = 0.02 + 0.98 * pow(1 - clamp(dot(-ray, normal), 0, 1), 5);
-      vec3 attenuation = exp(-vec3(0.17, 0.047, 0.021) *
-                             float(pixels[id].thickness) * absorption / 800);
+      vec3 attenuation =
+          exp(-vec3(0.17, 0.047, 0.021) *
+              max(0.0, uintBitsToFloat(pixels[id].backDepth) - z) * absorption);
       color = mix(vec3(0.006, 0.12, 0.22), environment(world, transmission),
                   attenuation);
       color = mix(color, environment(world, reflection), fresnel);

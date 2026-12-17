@@ -47,6 +47,14 @@ void transfer(int id, bool scatter) {
   if (scatter)
     return;
   velocity = clamp(velocity, vec3(-92), vec3(92));
+  ivec3 cell = ivec3(pos);
+  int neighbors = 0;
+  for (int axis = 0; axis < 3; axis++) {
+    neighbors += int(liquid(indexOf(cell + axes[axis]))) +
+                 int(liquid(indexOf(cell - axes[axis])));
+  }
+  particles[id].position.w =
+      float(neighbors < 6 || cells[indexOf(cell)].weights.w < 3);
   pos += velocity * dt;
   vec3 bounded = clamp(pos, vec3(1.23), vec3(grid.xyz) - 1.23);
   particles[id].position.xyz = bounded;
