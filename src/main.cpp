@@ -36,12 +36,13 @@ constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
                                  "pipes"};
 constexpr int mistSlots = 32768;
 struct Mechanics {
-  uint32_t outlet, upper, lower, emissions;
+  uint32_t outlet, gateCrossings, closedLeaks, emissions;
   float angle, omega, height, speed;
   int32_t reaction;
   uint32_t contacts, impulses, impacts;
+  uint32_t left, right, lateLeft, lateRight;
 };
-static_assert(sizeof(Mechanics) == 48);
+static_assert(sizeof(Mechanics) == 64);
 constexpr int valleyWidth = 120, valleyHeight = 28, valleyDepth = 40;
 struct Material {
   float densityKgM3, dynamicViscosityPaS, tensionNm, refractiveIndex;
@@ -195,7 +196,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   const void *particles = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
   const bool isOil = mode == "--oil", settled = mode == "--settle";
   int foam = 0, spray = 0;
-  float maxSprayRadius = 0;
+  float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
@@ -209,6 +210,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     }
     if (!(p.velocity[3] >= 0 && p.velocity[3] <= 1))
       throw std::runtime_error("Invalid foam");
+    peakHeight = std::max(peakHeight, p.position[1]);
     foam += p.velocity[3] > 0.1f;
     if (p.position[3] > 0 && p.position[3] < 0.3f) {
       spray++;
@@ -271,6 +273,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     throw std::runtime_error("Missing surface image");
   if (2 * maxSprayRadius * cellMeters > 0.00501f)
     throw std::runtime_error("Oversized spray");
+  if (settings.scene == Scene::Blast && mode == "--benchmark" &&
+      peakHeight < 16.f)
+    throw std::runtime_error("Missing blast plume");
   if (settings.scene != Scene::Tank || mode == "--sample")
     return;
   if (settled) {
@@ -384,7 +389,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.grid[1] = 52;
     settings.grid[2] = 32;
     settings.angle = scene == Scene::Pipes ? -.16f : .26f;
-    settings.elevation = scene == Scene::Pipes ? .21f : .36f;
+    settings.elevation = scene == Scene::Pipes ? .79f : .36f;
   }
   const int cellCount = settings.cells();
   const int volumeCells =
@@ -908,15 +913,19 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         steps++;
       }
       settings.simulationSeconds = steps * settings.dt;
-      const bool moving = valley && cachedView.scene == scene &&
+      const bool moving = (valley || lab) && cachedView.scene == scene &&
                           (settings.angle != cachedView.angle ||
                            settings.elevation != cachedView.elevation ||
                            settings.zoom != cachedView.zoom);
-      settings.terrainStride = lab ? 2 : moving ? 4 : 1;
+      const bool dynamicSolid = scene == Scene::Turbine || scene == Scene::Drop;
+      settings.terrainStride = dynamicSolid || (lab && moving) ? 2
+                               : moving                        ? 4
+                                                               : 1;
       const bool refreshTerrain =
-          lab ||
-          (valley && (moving || cachedView.scene != scene ||
-                      cachedView.terrainStride != settings.terrainStride));
+          dynamicSolid ||
+          ((valley || lab) &&
+           (moving || cachedView.scene != scene ||
+            cachedView.terrainStride != settings.terrainStride));
       cachedView = settings;
       measure(0);
       cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
@@ -1063,8 +1072,31 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       auto stats = *static_cast<const Mechanics *>(
           device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
       device->unmapMemory(*buffers[10].memory);
-      std::cout << "Outlet " << stats.outlet << " branches " << stats.upper
-                << " / " << stats.lower << " mist " << stats.emissions
+      if (!std::isfinite(stats.angle + stats.omega + stats.speed +
+                         stats.height))
+        throw std::runtime_error("Invalid rigid body state");
+      if (settings.simulationSeconds >= .99f) {
+        if (scene == Scene::Waterfall &&
+            (!stats.impacts || !stats.emissions || !stats.outlet))
+          throw std::runtime_error(
+              "Missing waterfall impact, mist or drainage");
+        if (scene == Scene::Turbine &&
+            (!stats.contacts || std::abs(stats.angle) < .01f))
+          throw std::runtime_error("Flow failed to drive turbine");
+        if (scene == Scene::Drop &&
+            (!stats.contacts || stats.height >= 15 || stats.height < 3.79f))
+          throw std::runtime_error("Casting failed to enter water");
+        if (scene == Scene::Blast && (!stats.impulses || !stats.emissions))
+          throw std::runtime_error("Blast failed to displace water");
+        if (scene == Scene::Pipes &&
+            (!stats.outlet || !stats.left || !stats.right ||
+             (settings.simulationSeconds >= 10.f &&
+              (!stats.lateLeft || !stats.lateRight))))
+          throw std::runtime_error("Missing branch flow or drainage");
+      }
+      std::cout << "Outlet " << stats.outlet << " branches " << stats.left
+                << " / " << stats.right << " after 8 s " << stats.lateLeft
+                << " / " << stats.lateRight << " mist " << stats.emissions
                 << " contacts " << stats.contacts << " impulses "
                 << stats.impulses << " impacts " << stats.impacts << " rotor "
                 << stats.angle << " rad " << stats.omega << " rad/s body "

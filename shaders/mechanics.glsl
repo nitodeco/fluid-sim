@@ -14,14 +14,11 @@ void seedExperiment(int id, bool inlet) {
     }
   } else if (scene == pipes) {
     float x = 1.5 + r.x * (inlet ? 2. : 45.);
-    float phase = clamp((x - 11.) / 32., 0., 1.) * 3.14159265;
     float radius = 3.45 * sqrt(r.y);
     float angle = 12.56637 * r.z;
-    pos = vec3(x,
-               37. - .37 * x + (r.z > .5 ? 6.8 : -6.8) * sin(phase) +
-                   radius * cos(angle),
-               16. + 4. * sin(2. * phase) + radius * sin(angle));
-    speed = vec3(26, -9.6, 0);
+    pos = vec3(x, pipeCenter(x, r.z > .5 ? 1. : -1.) +
+                      radius * vec2(cos(angle), sin(angle)));
+    speed = vec3(33, -12.21, 0);
   }
   writeParticle(id, Particle(vec4(pos, surfaceRadius()), vec4(speed, 0)));
 }
@@ -79,10 +76,18 @@ void advanceMist(int id) {
     return;
   vec4 point = mist[2 * id], motion = mist[2 * id + 1];
   if (point.w > 0.) {
-    vec3 wind = vec3(3. + sin(point.z * .83 + simulationSeconds * 3.), 2.,
+    vec3 wind = vec3(3. + sin(point.z * .83 + simulationSeconds * 3.), 6.,
                      1.4 * cos(point.x));
-    motion.xyz += (wind - motion.xyz) * (1. - exp(-dt * motion.w));
-    motion.y -= 9.81 * dt / cellMeters;
+    // Schiller-Naumann drag. Integrate the relaxation analytically so fine
+    // aerosol remains stable when its response time is shorter than dt.
+    const float airViscosity = 1.81e-5, airDensity = 1.2;
+    float diameter = motion.w;
+    float re = airDensity * length(wind - motion.xyz) * cellMeters * diameter /
+               airViscosity;
+    float drag = 18. * airViscosity * (1. + .15 * pow(re, .687)) /
+                 (density * diameter * diameter);
+    vec3 terminal = wind - vec3(0, 9.81 / (cellMeters * drag), 0);
+    motion.xyz = mix(terminal, motion.xyz, exp(-dt * drag));
     point.xyz += dt * motion.xyz;
     point.w -= dt;
     if (point.y < 1. ||
@@ -112,7 +117,7 @@ void advanceMist(int id) {
       motion =
           vec4(.19 * parent.velocity.xyz +
                    vec3(28. * (r.x - .5), 12. + r.y * 23., 28. * (r.z - .5)),
-               mix(5., 39., r.x));
+               0.000035 * pow(32., r.z));
       atomicAdd(emissions, 1u);
     }
   }

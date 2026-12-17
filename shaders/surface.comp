@@ -192,10 +192,12 @@ void main() {
       float depth = -dot(offset, back);
       vec2 point =
           center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
-      float drag = mist[id * 2 + 1].w;
+      float diameter = mist[id * 2 + 1].w;
       float life = smoothstep(.0, .18, m.w);
-      if (drag < 13.)
-        sprayDrop(point, depth, .44 * life * zoom);
+      if (diameter > .00026)
+        sprayDrop(point, depth,
+                  clamp(diameter * focal / (2. * cellMeters * depth), .12, .6) *
+                      life);
       else {
         for (int y = -2; y <= 2; y++)
           for (int x = -2; x <= 2; x++) {
@@ -204,7 +206,8 @@ void main() {
                 any(greaterThanEqual(pixel, screen)))
               continue;
             int targetPixel = indexOf(pixel);
-            if (depth > uintBitsToFloat(pixels[targetPixel].depth) ||
+            if ((pixels[targetPixel].depth != 0xffffffffu &&
+                 depth > uintBitsToFloat(pixels[targetPixel].depth)) ||
                 depth > terrainSample(pixel / terrainStride).w)
               continue;
             vec2 delta = vec2(pixel) + .5 - point;
@@ -380,7 +383,11 @@ void main() {
         vec4 object =
             terrainSample(ivec2((vec2(pos) + shiftPixels) / terrainStride));
         float distance = object.w - z;
-        if (distance > 0. && distance < 32.) {
+        if (distance > 0. && distance < 32. &&
+            (eye +
+             object.w * (direction +
+                         (right * shiftPixels.x - up * shiftPixels.y) / focal))
+                    .y > 1.4) {
           vec3 attenuation = exp(-vec3(1.45, .78, .62) * distance * cellMeters);
           color = mix(color, object.rgb, attenuation * .87);
         }

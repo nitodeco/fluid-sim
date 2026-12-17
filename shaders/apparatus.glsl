@@ -1,8 +1,8 @@
 float visibleSolid(vec3 p) {
   float d = geometry(p);
   if (scene == pipes && p.x < 48.) {
-    float phase = clamp((p.x - 11.) / 32., 0., 1.);
-    float cut = p.z - 16. - 4. * sin(6.283185 * phase);
+    vec2 delta = p.yz - pipeCenter(p.x, p.z >= 16. ? 1. : -1.);
+    float cut = dot(delta, vec2(.88, .475));
     float band = abs(mod(p.x + 4., 8.) - 4.) - .34;
     d = max(d, min(cut, band));
   }
@@ -21,7 +21,18 @@ vec2 apparatus(vec3 eye, vec3 direction) {
       depth = ground;
       float edge = max(abs(base.x - 36.) - 35., abs(base.z - 16.) - 15.);
       color = sand(base.xz) * (.42 + .35 * smoothstep(-1., 1., edge));
-      color *= 1. - .86 * smoothstep(0., 36., edge);
+      color *= 1. - .75 * smoothstep(0., 45., edge);
+      color = mix(color, vec3(.16, .23, .32), smoothstep(70., 250., edge));
+      if (edge < 12. && scene != blast) {
+        float visibility = 1.;
+        for (int i = 1; i <= 16; i++) {
+          vec3 samplePoint = base + keyDirection * (2.5 * i);
+          if (samplePoint.x > 1. && samplePoint.z > 1. && samplePoint.z < 31.)
+            visibility =
+                min(visibility, smoothstep(.0, 2.4, geometry(samplePoint)));
+        }
+        color *= .54 + .46 * visibility;
+      }
     }
   }
   float t = max(0., bounds.x);

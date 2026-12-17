@@ -40,18 +40,18 @@ float casting(vec3 p) {
   float bore = max(abs(length(q.xz) - 2.5) - 1., abs(q.y) - 2.6);
   return min(ring, min(arms, bore));
 }
+vec2 pipeCenter(float x, float branch) {
+  float t = clamp((x - 10.) / 33., 0., 1.);
+  return vec2(37. - .37 * x + 1.6 * sin(6.283185 * t),
+              16. + branch * 7.4 * sin(3.141593 * t));
+}
 float pipeGap(vec3 p) {
-  float x = clamp((p.x - 11.) / 32., 0., 1.);
-  float fork = sin(3.14159265 * x);
-  float mid = 37. - .37 * p.x;
-  vec2 d =
-      vec2(abs(p.y - mid) - 6.8 * fork, p.z - 16. - 4. * sin(6.283185 * x));
-  return 3.9 - length(d);
+  return 3.9 - length(p.yz - pipeCenter(p.x, p.z >= 16. ? 1. : -1.));
 }
 float chute(vec3 p) {
   float floorY = 12. - .55 * (p.x - 49.);
   float side = abs(p.z - 16. - 4. * sin((p.x - 49.) * .19));
-  return max(max(49. - p.x, p.x - 66.),
+  return max(max(45. - p.x, p.x - 66.),
              max(max(side - 7., floorY - 1. - p.y),
                  min(p.y - floorY, max(6. - side, p.y - floorY - 6.))));
 }

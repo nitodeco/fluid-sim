@@ -160,7 +160,8 @@ void transfer(int id, bool scatter) {
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
   if (scene == 0) {
     vec2 gap = min(pos.xz, vec2(grid.xz) - pos.xz);
-    vec2 drag = mix(vec2(0.82), vec2(1), clamp(gap - 1, 0, 1));
+    vec2 drag = mix(vec2(0.82), vec2(1),
+                    clamp((gap - 1) / (samplesPerCell > 8 ? 1.5 : 1.), 0, 1));
     velocity.z *= drag.x;
     velocity.x *= drag.y;
   }
@@ -192,10 +193,15 @@ void transfer(int id, bool scatter) {
         solidContact(start, pos, velocity);
     }
     if (scene == pipes && previous.x < 27. && pos.x >= 27.) {
-      if (pos.y > 27.)
-        atomicAdd(crossings, 1u);
-      else
-        atomicAdd(closedLeaks, 1u);
+      if (pos.z >= 16.) {
+        atomicAdd(branches.x, 1u);
+        if (simulationSeconds >= 8.)
+          atomicAdd(lateBranches.x, 1u);
+      } else {
+        atomicAdd(branches.y, 1u);
+        if (simulationSeconds >= 8.)
+          atomicAdd(lateBranches.y, 1u);
+      }
     }
     if (scene == falls || scene == turbine || scene == pipes) {
       if (pos.x > 69. || (scene == pipes && pos.y < 1.7)) {
@@ -205,13 +211,13 @@ void transfer(int id, bool scatter) {
       }
       if (pos.x < 5. && pos.y > 29.)
         velocity.x = max(velocity.x, scene == falls   ? 18.
-                                     : scene == pipes ? 26.
+                                     : scene == pipes ? 33.
                                                       : 38.);
-      if (scene == pipes && pos.x < 48. && pipeGap(pos) > 0.)
-        velocity.x = max(velocity.x, 12.);
+
       if (pos.y < 7. && pos.x > 21.)
         velocity.x += dt * 8.;
-      if (pos.y < 9. && incoming.y < -35. && velocity.y - incoming.y > 4.) {
+      if (scene != pipes && pos.y < 9. && incoming.y < -35. &&
+          velocity.y - incoming.y > 4.) {
         foam = 1.;
         atomicAdd(impacts, 1u);
       }
@@ -366,6 +372,8 @@ void main() {
       impacts = 0;
       emissions = 0;
       reaction = 0;
+      branches = uvec2(0);
+      lateBranches = uvec2(0);
     }
     if (id >= grid.w)
       return;
@@ -535,6 +543,7 @@ void main() {
     // buffer.
     float residual = pressure[id].z;
     vec3 velocity = cells[id].velocity.xyz;
+    vec3 load = vec3(0);
     for (int axis = 0; axis < 3; axis++) {
       int lower = indexOf(pos - axes[axis]);
       int upper = indexOf(pos + axes[axis]);
@@ -543,6 +552,10 @@ void main() {
         residual -= pressure[lower].x;
       if ((flags & 2) == 0)
         residual -= pressure[upper].x;
+      if ((scene == dropScene || scene == turbine) && liquid(id)) {
+        load[axis] = pressure[id].x * (float(cells[upper].weights.x < 0) -
+                                       float(cells[lower].weights.x < 0));
+      }
       velocity[axis] -= pressure[id].x - pressure[lower].x;
     }
     for (int axis = 0; axis < 3; axis++)
@@ -552,6 +565,13 @@ void main() {
                 ? boundaryVelocity(vec3(pos) + .5 - .5 * vec3(axes[axis]))[axis]
                 : 0.;
     cells[id].velocity.xyz = velocity;
+    // Face pressures are impulses in units of one full cell of water.
+    if (scene == dropScene && load.y != 0.)
+      atomicAdd(reaction, int(round(load.y * 256.)));
+    if (scene == turbine && pos.x > 21 && any(notEqual(load.xy, vec2(0)))) {
+      vec2 arm = vec2(pos.xy) + .5 - hub.xy;
+      atomicAdd(reaction, int(round((arm.x * load.y - arm.y * load.x) * 64.)));
+    }
     cells[id].initial.w = pressure[id].x;
     cells[id].velocity.w =
         liquid(id) ? residual + pressure[id].x / pressure[id].w : 0;

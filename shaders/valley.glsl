@@ -13,6 +13,7 @@ layout(std430, binding = 10) buffer Landscape {
   vec4 body;
   int reaction;
   uint contacts, impulses, impacts;
+  uvec2 branches, lateBranches;
   vec4 mist[65536];
   vec2 terrainPixels[];
 };
