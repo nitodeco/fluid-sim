@@ -1,6 +1,6 @@
 # Fluid Sim
 
-An interactive C++23 fluid simulator that runs physics and rendering in Vulkan compute shaders. Drive a turbine with a water jet, release a dam, drop a cage into a tank, or explore a coastal bay.
+An interactive C++23 fluid simulator that uses Vulkan compute shaders for water physics and rendering. A separate CPU solver supports liquid nitrogen transfer analysis. Drive a turbine with a water jet, release a dam, drop a cage into a tank, or explore a coastal bay.
 
 ![Four simulation frames showing the turbine, coastal bay, tank release and split pipe with its front wall cut away](docs/scenes.jpg)
 
@@ -22,7 +22,7 @@ Press **Space** to pause, **R** to restart, and **Esc** to quit. Run `./build/re
 
 The build requires CMake 3.24+, a C++23 compiler and standard library with `std::format`, GLFW 3.4+, Vulkan headers including Vulkan-Hpp, a Vulkan loader, `glslc` and `spirv-val`. CMake compiles and validates the shaders. The executable loads them from the configured build directory, so rebuild after moving the checkout.
 
-Runtime requires a Vulkan 1.2 driver with compute subgroup arithmetic, ballot and shuffle support. MoltenVK provides Vulkan over Metal on macOS. Other platforms are unverified. Even offscreen tests need a Vulkan device.
+Runtime requires a Vulkan 1.2 driver with compute subgroup arithmetic, ballot and shuffle support. MoltenVK provides Vulkan over Metal on macOS. Other platforms are unverified. Offscreen rendering tests also need a Vulkan device. The transfer CLI can be built separately.
 
 ## Scenes
 
@@ -40,6 +40,7 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | F8 | `--drop` | Drop a spoked wheel and watch it resurface. |
 | F9 | `--pipes` | Trace flow through a fork, a junction and an open chute. The cutaway is visual only. |
 | F10 | `--cage` | Watch water pass through an open frame as it sinks. |
+| F11 | `--refuel` | [Monitor a liquid nitrogen transfer](#liquid-nitrogen-transfer) or load a schedule with `--case FILE`. |
 
 | Control | Action |
 | --- | --- |
@@ -50,6 +51,49 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | `[` / `]` | Lower / raise the dam gate |
 | `C` / `O` | Close / open the dam gate |
 | `I`, `J`, `K`, `L` | Pan in the bay |
+
+## Liquid nitrogen transfer
+
+Use this module to audit a ground test, replay measured inflow or explore a pressure-driven fill after line chilldown and vent closure. **The forward model missed all four high-fill endpoints in the published comparison below.** Use it to investigate modeling assumptions. It has no demonstrated predictive accuracy for hardware sizing, operating limits, orbital transfer or other propellants.
+
+![Vulkan transfer monitor showing a schematic receiver, pressure and fill history](docs/refuel.jpg)
+
+Run `./build/release/fluid --case examples/stall.case`. The warm wall raises receiver pressure until flow stalls. At 140 simulated seconds a scripted pressure change restarts flow. Hold **[ / ]** for valve opening, **Up / Down** for supply pressure and **− / =** for playback speed. **Space** pauses and **R** resets. The next scheduled command replaces any manual pressure and valve settings. Supply shows remaining mass as a fraction of initial load. Receiver shows liquid volume fraction. Both tank outlines are schematic.
+
+### Analyze a test without Vulkan
+
+The full build includes `refuel`. For a CPU-only build and sample analysis, run these commands from the repository root.
+
+```sh
+cmake -S . -B build/cpu -G Ninja -DFLUID_GPU=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cpu
+ctest --test-dir build/cpu --output-on-failure
+./build/cpu/refuel --audit 216 examples/measurements.csv
+./build/cpu/refuel --inventory 216 155 5
+./build/cpu/refuel --replay examples/receiver.case examples/load_cells.csv
+./build/cpu/refuel --replay examples/receiver.case examples/replay.csv
+./build/cpu/refuel examples/transfer.case 1 > build/transfer.csv
+python3 tools/cryote.py build/cpu/refuel
+```
+
+All examples except [cryote2.csv](examples/cryote2.csv) are synthetic. Use the exact CSV headers shown in the examples, numeric fields, increasing times in seconds and **absolute kPa**.
+
+- **Audit** takes tank volume in liters and [synchronized tank measurements](examples/measurements.csv). Use tared fluid masses in kg. The last row shows a 6.76 kg source loss and a 6.66 kg receiver gain. The 0.10 kg difference could include line inventory, venting, sensor error or timing offsets. Check sensor uncertainties before interpreting it. Pressure and mass also yield an equilibrium fill estimate. A physically inconsistent phase split stops the audit.
+- **Inventory** takes liters, absolute kPa and liquid volume percent. It returns saturation temperature and both phase masses for pure nitrogen in equilibrium.
+- **Replay** uses a [receiver case](examples/receiver.case) without commands. Set the initial state independently. Start at zero seconds. Supply inlet pressure and temperature at the receiver and set line heat to zero for measurements at that location. Each row sets conditions for the next interval. Use either [mass flow in kg/s](examples/replay.csv) or [receiver load cell readings in kg](examples/load_cells.csv). Only differences in load readings drive the model. This requires a closed vent, no other flows and nondecreasing measurements. Inspect and preprocess noisy or drifting readings before replay. Both examples transfer 4 kg. Replay bypasses the valve law and reports predicted minus measured receiver pressure without adjusting the state to match. Standard error shows the unweighted mean absolute error excluding time zero.
+- **Forward run** uses [transfer.case](examples/transfer.case) and a CSV output interval in seconds. Use a multiple of the integration step to avoid splitting steps at output times. Stop reasons include target fill, receiver pressure limit, source depletion and duration. An equilibrium-domain exit returns code 2 with the last valid state. Input errors return 1. Check the exit code before using partial output.
+
+### Model and evidence
+
+Case files use unspaced `key=value` lines. Omitted values use [Config defaults](src/refuel.hpp). Repeat `command=time_s,supply_kpa,inlet_k,valve_pct` in chronological order. Between commands the finite donor maintains the specified inlet conditions. Effective flow area equals `area_mm2` (including discharge coefficient) times fractional opening. Mass flow equals this area in m² times the square root of twice liquid density times positive pressure difference in Pa. Reverse flow is blocked.
+
+The CPU solver balances mass and internal energy in a rigid tank. It solves for a common saturation temperature and phase masses at fixed volume. Inflow adds enthalpy and `line_w` while flowing. The wall stores heat according to `capacity_j_k`, receives `heat_w` and exchanges heat through `conductance_w_k`. Positive net evaporation means vapor mass increased. Mass and energy residuals check numerical conservation only. The solver subdivides steps near large state changes and stop events. Reduce `step_s` and check convergence for each study.
+
+The tables use [CoolProp nitrogen properties](https://coolprop.org/fluid_properties/fluids/Nitrogen.html) at 0.25 K spacing. The saturated receiver spans 65–125 K. The liquid inlet spans 65–123.5 K from saturation to 3000 kPa, with 17 pressure samples per temperature. Regenerate both tables with CoolProp 8.0.0 using `python3 tools/nitrogen.py > src/nitrogen.inc`. The script also writes `src/inlet.inc`.
+
+[CRYOTE-2 Tables 2 and 3](https://ntrs.nasa.gov/citations/20230010153) supply nine ground-test rows. The comparison script requires Python 3.10+. Using the 216 L cold volume, reported starting pressure and summed phase masses reconstructs initial fill with 0.046 percentage points mean absolute difference. Those quantities share assumptions, so this checks consistency only.
+
+The forward comparison uses mean inlet pressure and median temperature in place of time histories, the reported injector areas with a discharge coefficient of 0.8, default wall properties and zero external heat. Across the nine rows the mean absolute endpoint errors are **41.10 percentage points in fill, 120.60 kPa in pressure and 7.94 K in wall temperature**. A constant inlet boundary can stall flow prematurely. The single equilibrium state omits vapor stratification, spray condensation kinetics and boiling regimes. It also assumes a continuously wetted pickup and omits microgravity interface motion, noncondensable gas, line chilldown and vent dynamics.
 
 ## Choosing a resolution
 
@@ -112,7 +156,7 @@ The 3D solver treats liquid as incompressible. It has no thermodynamic gas phase
 For a physics change, include a reproducible scene command and a numerical check. For a rendering change, include a before-and-after capture from the same view. For performance claims, report the GPU, build type, preset, frame times and simulation speed. Run CTest and check formatting before opening a pull request.
 
 ```sh
-clang-format --dry-run --Werror src/main.cpp shaders/*.comp shaders/*.glsl
+clang-format --dry-run --Werror src/*.cpp src/*.hpp shaders/*.comp shaders/*.glsl
 git diff --check
 ```
 
