@@ -259,8 +259,10 @@ void main() {
           continue;
         float dz = sqrt(square);
         int pixel = y * screen.x + x;
-        atomicMin(pixels[pixel].depth,
-                  (floatBitsToUint(z - dz) & 0xffffff00u) | foam);
+        uint packedDepth = (floatBitsToUint(z - dz) & 0xffffff00u) | foam;
+        // Depths only decrease, so a stale read never skips a closer value.
+        if (packedDepth < pixels[pixel].depth)
+          atomicMin(pixels[pixel].depth, packedDepth);
       }
     }
     return;
