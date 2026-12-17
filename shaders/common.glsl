@@ -83,6 +83,9 @@ layout(std430, binding = 12) buffer Identities { uint identities[]; };
 layout(std430, binding = 14) buffer SortedIdentities {
   uint sortedIdentities[];
 };
+// Dense particle momentum and count per cell, gathered while particles move.
+// After the last substep the count is the current occupancy.
+layout(std430, binding = 15) buffer Accumulators { ivec4 accumulators[]; };
 // Per-cell counts, the rank of every particle within its cell, then the
 // totals of each block of cells.
 layout(std430, binding = 13) buffer SortWorkspace { uint sortCounts[]; };

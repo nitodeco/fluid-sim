@@ -194,7 +194,7 @@ void main() {
     ivec3 cell = ivec3(particle.xyz);
     int occupied = cell.x + grid.x * (cell.y + grid.y * cell.z);
     ivec4 members = ivec4(1, 0, 0, 0);
-    if (groupKey(occupied, valid, members).leads)
+    if (samplesPerCell <= 8 && groupKey(occupied, valid, members).leads)
       atomicAdd(occupancy[occupied], uint(members.x));
     int column = int(particle.x) + grid.x * int(particle.z);
     bool surfaceParticle = valid && particle.w > 0.3;
@@ -286,7 +286,7 @@ void main() {
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
   if (pass == 0) {
     if (id < grid.x * grid.y * grid.z)
-      occupancy[id] = 0;
+      occupancy[id] = samplesPerCell > 8 ? uint(accumulators[id].w) : 0u;
     if (id < grid.x * grid.z)
       heights[id] = 0;
 
