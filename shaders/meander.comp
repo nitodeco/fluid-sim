@@ -20,7 +20,7 @@ float random(uint value) {
   return float(value >> 8) / 16777216.;
 }
 void advect(int i) {
-  // Equal-volume passive parcels in a trapezoidal section with plug flow.
+  // Equal-volume passive parcels in a trapezoidal section.
   vec2 t;
   if (raysPerAxis != 0) {
     float x = random(uint(i) * 2u) - .5;
@@ -29,7 +29,11 @@ void advect(int i) {
     t = vec2(random(uint(i) * 2u + 1u), sign(x) * lateral * 125.);
   } else
     t = tracer[i];
-  t.x = fract(t.x + fract(offshore));
+  // Manning strip velocities scale with depth^(2/3). The area-weighted
+  // integral is 0.75 of the bounding rectangle, and wetted area is 0.8.
+  float relativeDepth = clamp((125. - abs(t.y)) / 50., 0., 1.);
+  float speed = (.8 / .75) * pow(relativeDepth, 2. / 3.);
+  t.x = fract(t.x + fract(offshore * speed));
   tracer[i] = t;
   float s = t.x * float(terrainStride - 1);
   int j = grid.w + min(terrainStride - 2, int(s));

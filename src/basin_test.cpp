@@ -8,7 +8,7 @@ static void require(bool valid, const char *reason) {
     throw std::runtime_error(reason);
 }
 int main() try {
-  basin::Basin evolving, locked, other(33), stagnant(17, 100, .08);
+  basin::Basin evolving, locked, other(33), stagnant(17, 100, .015), reversed;
   require(evolving.channel().empty() && evolving.stats().landKm2 == 0,
           "Initial channel or delta");
   for (int i = 0; i < basin::coast * basin::width; i++)
@@ -17,6 +17,7 @@ int main() try {
                 evolving.map()[i].change == 0,
             "Initial inundation");
   evolving.advance();
+  reversed.advance(1, true, true);
   locked.advance(1, false);
   other.advance();
   stagnant.advance(0, false);
@@ -25,14 +26,43 @@ int main() try {
           "Implausible initial route");
   require(std::abs(start.velocity * start.depth * .8 * 250 - 1150) < 1e-8,
           "Continuity");
+  const double sectionArea = 200 * start.depth;
+  const double wettedPerimeter = 150 + 2 * std::hypot(50., start.depth);
+  const auto &course = evolving.channel();
+  double distance = 0;
+  for (size_t i = 1; i < course.size(); ++i)
+    distance += std::hypot(course[i].x - course[i - 1].x,
+                           course[i].z - course[i - 1].z);
+  const double manningFlow = sectionArea *
+                             std::pow(sectionArea / wettedPerimeter, 2. / 3.) *
+                             std::sqrt(27.5 / distance) / .031;
+  require(std::abs(manningFlow - 1150) < 1e-6, "Normal flow residual");
   require(other.stats().sinuosity != start.sinuosity,
           "Terrain did not affect routing");
   require(stagnant.stats().sedimentM3 == 0, "Unrequested sediment supply");
   require(std::abs(stagnant.stats().errorM3) < 1e-5,
           "Unbalanced low discharge run");
-  for (int i = 1; i < 100; i++) {
+  require(stagnant.stats().incisionM3 == 0 && stagnant.stats().landKm2 == 0,
+          "Sediment moved below threshold without supply");
+  stagnant.advance(1);
+  auto blocked = stagnant.stats();
+  require(blocked.upstreamStorageM3 == blocked.sedimentM3 &&
+              blocked.migration == 0 && blocked.landKm2 == 0 &&
+              std::abs(blocked.errorM3) < 1e-6,
+          "Supply bypassed entrainment threshold");
+  double maxStage = start.depth;
+  for (int i = 1; i < 50 * basin::stepsPerYear; i++) {
     evolving.advance();
     locked.advance(1, false);
+    reversed.advance(1, true, true);
+    maxStage = std::max(maxStage, evolving.stats().depth);
+  }
+  for (int i = basin::coast * basin::width; i < basin::count; i++) {
+    const auto &sample = evolving.map()[i];
+    require(std::abs(sample.change - reversed.map()[i].change) < 1e-5,
+            "Parcel exchange depends on order");
+    require(sample.change >= 0 && sample.elevation <= maxStage + 1e-5,
+            "Invalid mobile bed or deposition above inlet head");
   }
   auto fixed = locked.stats(), result = evolving.stats();
   require(fixed.sinuosity == start.sinuosity && fixed.migration == 0 &&

@@ -416,7 +416,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                            : 4194304;
   if (meander) {
     river.emplace(terrainSeed);
-    for (int i = 0; i < 2 * startYears; i++)
+    for (int i = 0; i < basin::stepsPerYear * startYears; i++)
       river->advance();
     settings.grid[0] = basin::width;
     settings.grid[2] = basin::rows;
@@ -700,7 +700,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
-  bool spaceHeld = false;
+  bool spaceHeld = false, waterHeld = false, waterClock = false;
   auto previous = start;
   double accumulated = 0;
   std::vector<double> timings;
@@ -804,6 +804,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         if (!bay && !refuel)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
+      }
+      if (meander) {
+        bool down = glfwGetKey(window, GLFW_KEY_W);
+        if (down && !waterHeld)
+          waterClock = !waterClock;
+        waterHeld = down;
       }
       if (stream) {
         settings.gateOpen = std::clamp(
@@ -910,10 +916,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               "Up/Down | Hold E erosion | +/- zoom | R reset",
                               titleFrames / seconds, settings.gateOpen * 100);
         if (meander)
-          title = std::format(
-              "Year {:.1f} | {:.0f} FPS | Sediment {:.0f}% [ ] | Hold E bed "
-              "change | IJKL pan | Arrows orbit | +/- zoom",
-              river->year(), titleFrames / seconds, settings.gateOpen * 100);
+          title = std::format("Year {:.1f} | W {} | {:.0f} FPS | Sediment "
+                              "{:.0f}% [ ] | Hold E bed "
+                              "change | IJKL pan | Arrows orbit | +/- zoom",
+                              river->year(),
+                              waterClock ? "Reference flow" : "Morphology",
+                              titleFrames / seconds, settings.gateOpen * 100);
         if (refuel)
           title = std::format(
               "Liquid nitrogen | {:.0f} FPS | F1-F10 scenes | R reset",
@@ -1030,9 +1038,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     if (meander) {
       double turns = 0;
-      for (int k = 0; k < stepCount * (record ? 10 : 1); k++) {
-        river->advance(settings.gateOpen);
-        turns += river->cycles();
+      for (int k = 0; k < stepCount * (record ? 5 * basin::stepsPerYear : 1);
+           k++) {
+        if (!waterClock || river->channel().empty())
+          river->advance(settings.gateOpen);
+        turns += river->cycles() *
+                 (waterClock ? settings.dt / (basin::yearStep * 365.25 * 86400)
+                             : 1.);
       }
       steps += stepCount;
       const auto &channel = river->channel();
@@ -1049,7 +1061,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       device->unmapMemory(memory);
       settings.simulationSeconds = river->year();
       settings.terrainStride = int(channel.size());
-      settings.offshore = float(std::fmod(turns, 1.));
+      settings.offshore = float(turns);
       settings.raysPerAxis = initialize && !channel.empty();
       initialize = channel.empty();
       currentPipeline = "basin";

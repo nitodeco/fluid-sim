@@ -33,7 +33,7 @@ inline void caption(uint32_t *frame, Stats stats, unsigned seed) {
   text(440, 655, 4, white, std::format("{:.2f} KM2", stats.landKm2));
   text(860, 655, 4, white, std::format("{:.2f} KM", stats.frontKm));
   text(50, 739, 2, muted,
-       "IDEALIZED MORPHODYNAMICS     /     50 M CELLS     /     0.5 YEAR "
+       "IDEALIZED MORPHODYNAMICS     /     50 M CELLS     /     0.25 YEAR "
        "INCREMENTS");
 }
 } // namespace basin

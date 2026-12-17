@@ -55,24 +55,27 @@ int main(int argc, char **argv) try {
   std::cout << std::setprecision(12)
             << "year,sinuosity,cumulative_mean_bank_motion_m,new_land_km2,"
                "front_km,external_bulk_m3,export_bulk_m3,balance_error_m3,"
-               "normal_depth_m,mean_speed_m_s,net_incision_bulk_m3,cutoffs\n";
-  for (int i = 1; i <= years * 2; i++) {
+               "reference_normal_depth_m,mean_speed_m_s,net_incision_bulk_m3,"
+               "upstream_storage_bulk_m3,cutoffs\n";
+  for (int i = 1; i <= years * basin::stepsPerYear; i++) {
     model.advance(supply, mobile);
-    if (i != 1 && i % 100 && i != years * 2)
+    if (i != 1 && i % (50 * basin::stepsPerYear) &&
+        i != years * basin::stepsPerYear)
       continue;
     auto s = model.stats();
     std::cout << s.year << ',' << s.sinuosity << ',' << s.migration << ','
               << s.landKm2 << ',' << s.frontKm << ',' << s.sedimentM3 << ','
               << s.exportM3 << ',' << s.errorM3 << ',' << s.depth << ','
-              << s.velocity << ',' << s.incisionM3 << ',' << s.cutoffs
-              << std::endl;
+              << s.velocity << ',' << s.incisionM3 << ',' << s.upstreamStorageM3
+              << ',' << s.cutoffs << std::endl;
     if (!(std::abs(s.errorM3) < .01 && s.sinuosity >= .9999 && s.depth > 0 &&
           std::abs(s.velocity * s.depth * 200 - discharge) < 1e-6))
       throw std::runtime_error("Invalid hydraulic or sediment balance");
   }
   if (!raster.empty()) {
     std::ofstream out(raster);
-    out << "east_m,downstream_m,bed_m,depth_m,bed_change_m,activity_index\n";
+    out << "east_m,downstream_m,bed_m,estimated_depth_m,bed_change_m,activity_"
+           "index\n";
     int i = 0;
     for (auto v : model.map()) {
       out << (i % basin::width + .5) * basin::spacing << ','
