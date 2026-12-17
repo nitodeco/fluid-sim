@@ -1,0 +1,5 @@
+# Warm receiver, low supply head, then recover with a pressure step.
+wall_k=210
+conductance_w_k=25
+supply_kpa=185
+command=140,470,80,85
