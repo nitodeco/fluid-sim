@@ -1,0 +1,111 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128) in;
+#include "settings.glsl"
+layout(std430, binding = 0) readonly buffer Terrain { vec4 survey[]; };
+layout(std430, binding = 2) readonly buffer Albedo { uint material[]; };
+layout(std430, binding = 3) writeonly buffer Screen { uint pixels[]; };
+layout(std430, binding = 4) buffer Counts { uint parcels[]; };
+layout(std430, binding = 5) buffer Tracers { vec2 tracer[]; };
+int address(ivec2 cell) {
+  cell = clamp(cell, ivec2(0), grid.xz - 1);
+  return cell.x + grid.x * cell.y;
+}
+float random(uint value) {
+  value ^= value >> 16;
+  value *= 0x7feb352du;
+  value ^= value >> 15;
+  value *= 0x846ca68bu;
+  value ^= value >> 16;
+  return float(value >> 8) / 16777216.;
+}
+void advect(int i) {
+  // Equal-volume passive parcels in a trapezoidal section with plug flow.
+  vec2 t;
+  if (raysPerAxis != 0) {
+    float x = random(uint(i) * 2u) - .5;
+    float lane = abs(x) * 1.6;
+    float lateral = lane < .6 ? lane : 1. - sqrt(max(0., .8 * (.8 - lane)));
+    t = vec2(random(uint(i) * 2u + 1u), sign(x) * lateral * 125.);
+  } else
+    t = tracer[i];
+  t.x = fract(t.x + fract(offshore));
+  tracer[i] = t;
+  float s = t.x * float(terrainStride - 1);
+  int j = grid.w + min(terrainStride - 2, int(s));
+  vec2 a = survey[j].xy, b = survey[j + 1].xy;
+  vec2 dir = normalize(b - a);
+  vec2 p = mix(a, b, fract(s)) + t.y * vec2(dir.y, -dir.x);
+  atomicAdd(parcels[address(ivec2(p / cellMeters))], 1u);
+}
+vec4 readCell(ivec2 c) {
+  int i = address(c);
+  vec4 value = survey[i];
+  return value;
+}
+vec4 sampleField(vec2 p) {
+  vec2 a = p / cellMeters - .5, f = fract(a);
+  ivec2 c = ivec2(floor(a));
+  return mix(mix(readCell(c), readCell(c + ivec2(1, 0)), f.x),
+             mix(readCell(c + ivec2(0, 1)), readCell(c + 1), f.x), f.y);
+}
+vec3 sand(vec2 uv) {
+  ivec2 p = ivec2(fract(uv) * 1254.);
+  return unpackUnorm4x8(material[p.x + 1254 * p.y]).rgb;
+}
+void shade(int i) {
+  vec2 pixel = vec2(i % screen.x, i / screen.x) + .5;
+  vec2 uv = (pixel - .5 * screen) / screen.x;
+  mat3 axes = cameraBasis();
+  vec3 dir = axes * vec3(uv.x, -uv.y, -1.7);
+  vec3 eye = vec3(target.x, 0, target.y) + axes[2] * 128000. / zoom;
+  vec2 p = eye.xz - dir.xz * eye.y / dir.y;
+  vec4 v = sampleField(p);
+  vec2 d = vec2(cellMeters, 0);
+  vec2 slope = vec2(sampleField(p - d).x - sampleField(p + d).x,
+                    sampleField(p - d.yx).x - sampleField(p + d.yx).x);
+  vec3 n = normalize(vec3(slope.x * 4., 1., slope.y * 4.));
+  vec3 sun = normalize(vec3(.32, .54, -.74));
+  vec3 ground = sand(p / 5700.) * .48 +
+                sand(mat2(.8, .6, -.6, .8) * p / 16500.) * .36 +
+                sand(p / 830.) * .16;
+  ground *= vec3(1.11, 1.03, .92) * (.62 + .71 * max(0., dot(n, sun)));
+  ground *= mix(vec3(.56, .59, .56), vec3(1), smoothstep(.0, 1., v.x));
+  bool marine = p.y >= 50000.;
+  float mask = smoothstep(.02, .58, v.y);
+  vec3 sea =
+      mix(vec3(.19, .57, .60), vec3(.025, .16, .28), smoothstep(0., 10., v.y));
+  vec3 inland = mix(vec3(.29, .54, .56), vec3(.029, .162, .225),
+                    smoothstep(0., 3.2, v.y));
+  float concentration = float(parcels[address(ivec2(p / cellMeters))]) *
+                        float(terrainStride) * 8. / float(samplesPerCell);
+  vec3 water = marine ? mix(sea, vec3(.52, .56, .4), clamp(v.w * .53, 0., .85))
+                      : inland * (.86 + .15 * clamp(concentration, 0., 2.));
+  if (!marine && v.w < .001)
+    water *= vec3(.82, .98, .79);
+  vec3 color = mix(ground, water, mask);
+  if (calm != 0) {
+    color = mix(vec3(.16, .18, .2),
+                v.z < 0. ? vec3(.98, .34, .11) : vec3(.04, .83, .72),
+                1. - exp(-abs(v.z) * .76));
+  }
+  if (any(lessThan(p, vec2(0))) ||
+      any(greaterThanEqual(p, vec2(grid.xz) * cellMeters)))
+    color = vec3(.048, .072, .095);
+  pixels[i] = packUnorm4x8(vec4(color.bgr, 1));
+}
+void main() {
+  int i = int(gl_GlobalInvocationID.x);
+  if (pass == 0) {
+    if (i < grid.w)
+      parcels[i] = 0;
+    return;
+  }
+  if (pass == 1) {
+    if (i < samplesPerCell)
+      advect(i);
+    return;
+  }
+  if (i < screen.x * screen.y)
+    shade(i);
+}

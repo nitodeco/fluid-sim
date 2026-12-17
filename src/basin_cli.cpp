@@ -1,0 +1,90 @@
+#include "basin.hpp"
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+template <class T> T numeric(std::string_view input) {
+  T n{};
+  auto end = input.data() + input.size();
+  auto parsed = std::from_chars(input.data(), end, n);
+  if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(n))
+    throw std::invalid_argument("Invalid number");
+  return n;
+}
+int main(int argc, char **argv) try {
+  int years = 3000;
+  unsigned seed = 17;
+  double supply = 1, discharge = 1150, roughness = .031;
+  bool mobile = true;
+  std::string raster;
+  for (int i = 1; i < argc; i++) {
+    std::string_view flag = argv[i];
+    if (flag == "--help") {
+      std::cout
+          << "basin [--years 3000] [--seed 17] [--fixed-banks] [--supply 1] "
+             "[--discharge 1150] [--manning 0.031] [--map final.csv]\n";
+      return 0;
+    }
+    if (flag == "--fixed-banks") {
+      mobile = false;
+      continue;
+    }
+    if (++i >= argc)
+      throw std::invalid_argument("Missing value");
+    if (flag == "--years")
+      years = numeric<int>(argv[i]);
+    else if (flag == "--seed")
+      seed = numeric<unsigned>(argv[i]);
+    else if (flag == "--discharge")
+      discharge = numeric<double>(argv[i]);
+    else if (flag == "--manning")
+      roughness = numeric<double>(argv[i]);
+    else if (flag == "--supply")
+      supply = numeric<double>(argv[i]);
+    else if (flag == "--map")
+      raster = argv[i];
+    else
+      throw std::invalid_argument("Unknown flag");
+  }
+  if (years < 1 || years > 10000)
+    throw std::invalid_argument("Expected 1 to 10000 years");
+  basin::Basin model(seed, discharge, roughness);
+  std::cout << std::setprecision(12)
+            << "year,sinuosity,cumulative_mean_bank_motion_m,new_land_km2,"
+               "front_km,external_bulk_m3,export_bulk_m3,balance_error_m3,"
+               "normal_depth_m,mean_speed_m_s,net_incision_bulk_m3,cutoffs\n";
+  for (int i = 1; i <= years * 2; i++) {
+    model.advance(supply, mobile);
+    if (i != 1 && i % 100 && i != years * 2)
+      continue;
+    auto s = model.stats();
+    std::cout << s.year << ',' << s.sinuosity << ',' << s.migration << ','
+              << s.landKm2 << ',' << s.frontKm << ',' << s.sedimentM3 << ','
+              << s.exportM3 << ',' << s.errorM3 << ',' << s.depth << ','
+              << s.velocity << ',' << s.incisionM3 << ',' << s.cutoffs
+              << std::endl;
+    if (!(std::abs(s.errorM3) < .01 && s.sinuosity >= .9999 && s.depth > 0 &&
+          std::abs(s.velocity * s.depth * 200 - discharge) < 1e-6))
+      throw std::runtime_error("Invalid hydraulic or sediment balance");
+  }
+  if (!raster.empty()) {
+    std::ofstream out(raster);
+    out << "east_m,downstream_m,bed_m,depth_m,bed_change_m,activity_index\n";
+    int i = 0;
+    for (auto v : model.map()) {
+      out << (i % basin::width + .5) * basin::spacing << ','
+          << (i / basin::width + .5) * basin::spacing << ',' << v.elevation
+          << ',' << v.depth << ',' << v.change << ',' << v.discharge << '\n';
+      i++;
+    }
+    if (!out)
+      throw std::runtime_error("Map write failed");
+  }
+  return 0;
+} catch (const std::exception &e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}

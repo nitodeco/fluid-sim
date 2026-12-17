@@ -31,7 +31,11 @@ int at(ivec2 cell) {
 int nearest(vec2 p) { return at(ivec2((p + origin) / cellMeters)); }
 float rock(vec2 p, vec2 c, vec2 axes, float height) {
   vec2 d = (p - c) / axes;
-  return height * (1. - dot(d, d) * .78);
+  d = mat2(.91, .42, -.42, .91) * d;
+  d += .1 * sin(d.yx * 3.1 + vec2(c.y, c.x));
+  return height *
+         (1. - max(dot(d, d) * .5,
+                   max(abs(d.x + .23 * d.y), abs(d.y - .12 * d.x)) * .71));
 }
 void seed(int i, vec2 p) {
   float shore =
@@ -58,10 +62,12 @@ void seed(int i, vec2 p) {
                        .58);
       }
   }
-  b = max(b, rock(p, vec2(-1.24, 6.52), vec2(.55, .65), .9) - .6);
-  b = max(b, rock(p, vec2(1.55, 8.35), vec2(.9, .53), .85) - .62);
-  b = max(b, rock(p, vec2(.49, 12.7), vec2(.75, .56), .81) - .62);
-  b += .21 * (noise(p * 4.) - .5) + .095 * (noise(p * 10.) - .5);
+  b = max(b, rock(p, vec2(-1.24, 6.52), vec2(.55, .65), 1.05) - .6);
+  b = max(b, rock(p, vec2(1.55, 8.35), vec2(.9, .53), 1.18) - .62);
+  b = max(b, rock(p, vec2(.49, 12.7), vec2(.75, .56), 1.09) - .62);
+  b += .31 * (noise(p * 3.7) - .5) + .15 * (noise(p * 10.) - .5) +
+       .07 * (noise(p * 23.) - .5);
+  b += .065 * sin(p.x * 11. + p.y * 7.);
   float base = max(b, bed);
   float h = max(0., -base);
   ground[i] = vec4(base + grade * p.y, h, b, bed);
@@ -155,9 +161,8 @@ void evolve(int i, ivec2 cell, vec2 p) {
   float aeration =
       smoothstep(.72, 1.7, froude) * smoothstep(1.2, 6., agitation) +
       .9 * smoothstep(4., 15., agitation);
-  float foam =
-      clamp(bubbles / max(.002, q.x) * (1. - dt * 1.76) + dt * 2.7 * aeration,
-            0., 1.);
+  float foam = clamp(
+      bubbles / max(.002, q.x) * (1. - dt * 1.5) + dt * 4.6 * aeration, 0., 1.);
   nextWater[i] = vec4(q.x, v * q.x, foam);
   // Relax the mobile solid volume toward Meyer-Peter/Mueller bedload.
   float shields = .003 * dot(v, v) / (1.65 * gravity * grain);

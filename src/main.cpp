@@ -1,6 +1,8 @@
+#include "basin.hpp"
 #include "creek.hpp"
 #include "refuel_display.hpp"
 #include <cstring>
+#include <optional>
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -36,7 +38,8 @@ enum class Scene {
   Pipes,
   Cage,
   Refuel,
-  Creek
+  Creek,
+  Meander
 };
 constexpr bool fallingBody(Scene scene) {
   return scene == Scene::Drop || scene == Scene::Cage;
@@ -353,8 +356,10 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
     throw std::runtime_error("Invalid bay image");
 }
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
-          float gate, const cryo::Case &transferCase) {
-  const bool stream = scene == Scene::Creek;
+          float gate, const cryo::Case &transferCase, int startYears,
+          unsigned terrainSeed) {
+  const bool meander = scene == Scene::Meander;
+  const bool stream = scene == Scene::Creek || meander;
   const bool bay = scene == Scene::Bay || stream;
   const bool refuel = scene == Scene::Refuel;
   const bool lab = scene >= Scene::Waterfall && !refuel && !stream;
@@ -390,11 +395,31 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.samplesPerCell = 0;
   }
   if (stream) {
-    settings.grid[0] = samples >= 800 ? 512 : samples == 8 ? 128 : 256;
+    settings.grid[0] = samples >= 800  ? 512
+                       : samples == 8  ? 128
+                       : samples == 80 ? 256
+                                       : 384;
     settings.grid[2] = settings.grid[0] * 4;
     settings.spacing = 16.f / settings.grid[0];
     settings.gateOpen = 1;
     settings.samplesPerCell = 4;
+  }
+  std::optional<basin::Basin> river;
+  const int parcelCount = samples == 8     ? 262144
+                          : samples >= 800 ? 8000000
+                                           : 4194304;
+  if (meander) {
+    river.emplace(terrainSeed);
+    for (int i = 0; i < 2 * startYears; i++)
+      river->advance();
+    settings.grid[0] = basin::width;
+    settings.grid[2] = basin::rows;
+    settings.spacing = basin::spacing;
+    settings.targetX = 9600;
+    settings.targetZ = 35000;
+    settings.angle = -1.57079633f;
+    settings.elevation = 1.3f;
+    settings.samplesPerCell = parcelCount;
   }
   if (valley) {
     settings.grid[0] = valleyWidth;
@@ -419,9 +444,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   Scene nextScene = scene;
   bool initialize = true;
   Settings cachedView;
-  const int stepRate = stream ? 210 * settings.grid[0] / 256 / 30 * 30
-                       : bay  ? bayRate
-                              : 120;
+  const int stepRate = meander  ? 30
+                       : stream ? 30 * ((7 * settings.grid[0] + 255) / 256)
+                       : bay    ? bayRate
+                                : 120;
   const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown",
@@ -466,9 +492,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto device = gpu.createDeviceUnique({{}, queueInfo, {}, deviceExtensions});
   auto queue = device->getQueue(family, 0);
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
-            << (refuel ? " LN2 transfer"
-                : bay  ? " shallow water cells"
-                       : " particles")
+            << (refuel    ? " LN2 transfer"
+                : meander ? " terrain cells"
+                : bay     ? " shallow water cells"
+                          : " particles")
             << std::endl;
   settings.grid[3] = count;
 
@@ -536,19 +563,30 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     for (size_t bytes : {sizeof(cryo::Display), sizeof(cryo::Display),
                          size_t(4), size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
+  } else if (meander) {
+    constexpr size_t mapBytes = (basin::count + 8192) * sizeof(basin::Sample);
+    for (size_t bytes :
+         {mapBytes, mapBytes, creek::plainBytes, size_t(pixelCount) * 4,
+          size_t(basin::count) * 4, size_t(parcelCount) * 8})
+      buffers.push_back(allocate(*device, gpu, bytes));
+    auto env = *buffers[2].memory;
+    creek::load(true, static_cast<uint32_t *>(
+                          device->mapMemory(env, 0, VK_WHOLE_SIZE)));
+    device->unmapMemory(env);
+    std::cout << parcelCount << " channel tracers\n";
   } else if (bay) {
     for (size_t bytes :
          {size_t(cellCount) * 16, size_t(cellCount) * 16,
           size_t(cellCount) * (stream ? 16 : 8), size_t(pixelCount) * 4})
       buffers.push_back(allocate(*device, gpu, bytes));
     if (stream) {
-      for (size_t bytes :
-           {size_t(cellCount) * 16, size_t(cellCount) * 16, creek::bytes,
-            size_t(cellCount) * 4 * 16, size_t(pixelCount) * 4})
+      for (size_t bytes : {size_t(cellCount) * 16, size_t(cellCount) * 16,
+                           (meander ? creek::plainBytes : creek::bytes),
+                           size_t(cellCount) * 4 * 16, size_t(pixelCount) * 4})
         buffers.push_back(allocate(*device, gpu, bytes));
       auto env = *buffers[6].memory;
-      creek::load(
-          static_cast<uint32_t *>(device->mapMemory(env, 0, VK_WHOLE_SIZE)));
+      creek::load(meander, static_cast<uint32_t *>(
+                               device->mapMemory(env, 0, VK_WHOLE_SIZE)));
       device->unmapMemory(env);
       std::cout << 4 * cellCount << " advected tracers at " << settings.spacing
                 << " m grid spacing\n";
@@ -601,7 +639,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   for (unsigned parity = 0; parity < sets.size(); parity++)
     for (unsigned i = 0; i < buffers.size(); i++) {
       unsigned source = i;
-      if (((bay || refuel) && i < 2) || (stream && (i == 4 || i == 5)))
+      if (((bay || refuel) && i < 2) ||
+          (stream && !meander && (i == 4 || i == 5)))
         source = i ^ parity;
       if (!bay && !refuel)
         for (auto [first, second] : sortedPairs)
@@ -615,7 +654,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   auto simulation =
       refuel ? loadPipeline(*device, *pipelineLayout, "/refuel.spv")
       : bay  ? loadPipeline(*device, *pipelineLayout,
-                            stream ? "/creek.spv" : "/bay.spv")
+                            meander  ? "/meander.spv"
+                            : stream ? "/creek.spv"
+                                     : "/bay.spv")
              : loadPipeline(*device, *pipelineLayout,
                             settings.packed() ? "/simulation-packed.spv"
                                               : "/simulation.spv");
@@ -689,9 +730,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           std::chrono::duration<float>(frameStart - previous).count();
       float cameraStep = std::min(elapsed, 0.05f);
       settings.zoom = std::clamp(
-          settings.zoom + cameraStep * (glfwGetKey(window, GLFW_KEY_EQUAL) -
-                                        glfwGetKey(window, GLFW_KEY_MINUS)),
-          bay ? .32f : .7f, bay ? 3.f : 1.9f);
+          settings.zoom + (meander ? settings.zoom : 1.f) * cameraStep *
+                              (glfwGetKey(window, GLFW_KEY_EQUAL) -
+                               glfwGetKey(window, GLFW_KEY_MINUS)),
+          bay ? .32f : .7f,
+          meander ? 75.f
+          : bay   ? 3.f
+                  : 1.9f);
       if (replay) {
         float seconds = steps * settings.dt;
         settings.mouseX = 0.24f * std::sin(seconds * 2);
@@ -710,6 +755,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       for (int index = 0; index < int(labNames.size()); ++index)
         if (glfwGetKey(window, GLFW_KEY_F5 + index))
           nextScene = Scene(int(Scene::Waterfall) + index);
+      if (glfwGetKey(window, GLFW_KEY_M))
+        nextScene = Scene::Meander;
       if (glfwGetKey(window, GLFW_KEY_F12))
         nextScene = Scene::Creek;
       if (glfwGetKey(window, GLFW_KEY_F11))
@@ -741,20 +788,27 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           panel = cryo::Panel(transferCase);
         settings.gateOpen = stream ? 1 : gate;
         steps = 0;
-        settings.targetX = settings.targetZ = 0;
+        settings.targetX = meander ? 9600 : 0;
+        settings.targetZ = meander ? 35000 : 0;
+        if (meander)
+          river.emplace(terrainSeed);
         parity = 0;
         if (!bay && !refuel)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
                 settings);
       }
       if (stream) {
-        settings.gateOpen =
-            std::clamp(settings.gateOpen +
-                           cameraStep * (glfwGetKey(window, GLFW_KEY_UP) -
-                                         glfwGetKey(window, GLFW_KEY_DOWN)),
-                       .25f, 1.5f);
+        settings.gateOpen = std::clamp(
+            settings.gateOpen +
+                cameraStep *
+                    (glfwGetKey(window, meander ? GLFW_KEY_RIGHT_BRACKET
+                                                : GLFW_KEY_UP) -
+                     glfwGetKey(window, meander ? GLFW_KEY_LEFT_BRACKET
+                                                : GLFW_KEY_DOWN)),
+            .25f, 1.5f);
         settings.calm = glfwGetKey(window, GLFW_KEY_E);
-        settings.zoom = std::max(1.f, settings.zoom);
+        settings.zoom = std::clamp(settings.zoom, meander ? .78f : 1.f,
+                                   meander ? 75.f : 3.f);
       }
       if (refuel) {
         auto &b = panel.run.inlet;
@@ -781,9 +835,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           settings.elevation + 1.1f * cameraStep *
                                    (glfwGetKey(window, GLFW_KEY_UP) -
                                     glfwGetKey(window, GLFW_KEY_DOWN)),
-          0.1f, 1.45f);
+          meander ? .51f : 0.1f, 1.45f);
       if (bay) {
-        const float distance = 55.f * cameraStep / settings.zoom;
+        const float distance =
+            (meander ? 14000.f : 55.f) * cameraStep / settings.zoom;
         const float lateral = distance * (glfwGetKey(window, GLFW_KEY_L) -
                                           glfwGetKey(window, GLFW_KEY_J));
         const float forward = distance * (glfwGetKey(window, GLFW_KEY_I) -
@@ -793,10 +848,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         const float limit = settings.grid[0] * settings.spacing * .38f;
         settings.targetX =
             std::clamp(settings.targetX + lateral * cosine - forward * sine,
-                       -limit, limit);
+                       meander ? 0.f : -limit, meander ? 19200.f : limit);
         settings.targetZ =
             std::clamp(settings.targetZ - lateral * sine - forward * cosine,
-                       -settings.offshore * .76f, 55.f);
+                       meander ? 0.f : -settings.offshore * .76f,
+                       meander ? 74000.f : 55.f);
       }
       if (glfwGetKey(window, GLFW_KEY_1)) {
         settings.material = water;
@@ -840,11 +896,16 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                               "Arrows orbit | +/- zoom",
                               labNames[experiment], titleFrames / seconds);
         title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes F10 Cage";
-        title += " | F11 Refuel | F12 Creek";
+        title += " | F11 Refuel | F12 Creek | M Meander";
         if (stream)
           title = std::format("Glacial creek | {:.0f} FPS | Inlet {:.0f}% "
                               "Up/Down | Hold E erosion | +/- zoom | R reset",
                               titleFrames / seconds, settings.gateOpen * 100);
+        if (meander)
+          title = std::format(
+              "Year {:.1f} | {:.0f} FPS | Sediment {:.0f}% [ ] | Hold E bed "
+              "change | IJKL pan | Arrows orbit | +/- zoom",
+              river->year(), titleFrames / seconds, settings.gateOpen * 100);
         if (refuel)
           title = std::format(
               "Liquid nitrogen | {:.0f} FPS | F1-F10 scenes | R reset",
@@ -857,7 +918,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     }
     auto cmd = frames[slot];
     auto &ready = acquired[slot];
-    if (refuel)
+    if (refuel || meander)
       parity = slot;
     auto fence = *fences[slot];
     if (device->waitForFences(fence, true, UINT64_MAX) != Result::eSuccess)
@@ -905,7 +966,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     auto dispatch = [&](int pass, int items) {
       settings.pass = pass;
       cmd.pushConstants(*pipelineLayout, stage, 0, sizeof(settings), &settings);
-      if (stream && pass == 3)
+      if (meander)
+        cmd.dispatch((items + 127) / 128, 1, 1);
+      else if (stream && pass == 3)
         cmd.dispatch(settings.grid[0] / 128, settings.grid[2] * 4, 1);
       else if (bay && pass != 2 && pass != 4)
         cmd.dispatch(settings.grid[0] / 128, settings.grid[2], 1);
@@ -923,7 +986,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           {}, {});
     };
     cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
-    if (initialize && !refuel) {
+    if (initialize && !refuel && !meander) {
       dispatch(9, lab ? std::max(count, mistSlots) : count);
       if (stream) {
         parity ^= 1;
@@ -953,7 +1016,35 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
     }
-    if (refuel) {
+    if (meander) {
+      stepCount = std::min(stepCount, 1);
+      if (stepCount)
+        river->advance(settings.gateOpen);
+      steps += stepCount;
+      const auto &channel = river->channel();
+      if (channel.size() > 8192)
+        throw std::runtime_error("Channel exceeds GPU buffer");
+      auto memory = *buffers[slot].memory;
+      auto map = static_cast<basin::Sample *>(
+          device->mapMemory(memory, 0, VK_WHOLE_SIZE));
+      std::memcpy(map, river->map().data(),
+                  basin::count * sizeof(basin::Sample));
+      for (size_t j = 0; j < channel.size(); j++)
+        map[basin::count + j] = {float(channel[j].x), float(channel[j].z), 0,
+                                 0};
+      device->unmapMemory(memory);
+      settings.simulationSeconds = river->year();
+      settings.terrainStride = int(channel.size());
+      settings.offshore = river->cycles() * stepCount;
+      settings.raysPerAxis = initialize;
+      settings.texelsPerAxis = stepCount;
+      initialize = false;
+      currentPipeline = "basin";
+      dispatch(0, cellCount);
+      if (channel.size() > 1)
+        dispatch(1, parcelCount);
+      dispatch(2, pixelCount);
+    } else if (refuel) {
       steps += stepCount;
       panel.advance(stepCount / double(stepRate));
       panel.refresh(paused);
@@ -1185,12 +1276,29 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       return static_cast<const float *>(
           device->mapMemory(*buffers[i].memory, 0, VK_WHOLE_SIZE));
     };
-    creek::check(read(parity), read(2), read(4 + parity), cellCount,
-                 settings.spacing, steps * settings.dt);
-    for (unsigned i : {parity, 2u, 4 + parity})
-      device->unmapMemory(*buffers[i].memory);
+    if (meander) {
+      auto stats = river->stats();
+      std::cout << "Year " << stats.year << " sinuosity " << stats.sinuosity
+                << " new land " << stats.landKm2 << " km2, sediment residual "
+                << stats.errorM3 << " m3\n";
+      if (!(std::abs(stats.errorM3) < .01))
+        throw std::runtime_error("Basin conservation failed");
+      auto counts = static_cast<const uint32_t *>(
+          device->mapMemory(*buffers[4].memory, 0, VK_WHOLE_SIZE));
+      uint64_t parcels = 0;
+      for (int i = 0; i < cellCount; i++)
+        parcels += counts[i];
+      device->unmapMemory(*buffers[4].memory);
+      if (parcels != unsigned(parcelCount))
+        throw std::runtime_error("Lost tracer parcels");
+    } else {
+      creek::check(read(parity), read(2), read(4 + parity), cellCount,
+                   settings.spacing, steps * settings.dt);
+      for (unsigned i : {parity, 2u, 4 + parity})
+        device->unmapMemory(*buffers[i].memory);
+    }
     auto pixels = reinterpret_cast<const unsigned char *>(read(3));
-    std::ofstream out("creek.ppm", std::ios::binary);
+    std::ofstream out(meander ? "meander.ppm" : "creek.ppm", std::ios::binary);
     out << "P6\n" << width << " " << height << "\n255\n";
     for (int i = 0; i < pixelCount; i++)
       for (int channel = 2; channel >= 0; channel--)
@@ -1260,7 +1368,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   return nextScene;
 }
 int main(int argc, char **argv) try {
-  int samples = 0;
+  int samples = 0, startYears = 0;
+  unsigned terrainSeed = 17;
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
@@ -1270,6 +1379,7 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+             "  M --meander [--years N] [--seed N]  50 km alluvial river\n"
              "  F12 --creek    Alpine creek with mobile sediment\n"
              "  F11 --refuel [--case FILE]   LN2 transfer monitor\n"
              "  F5 --waterfall, F6 --turbine, F7 --blast, F8 --drop, F9 "
@@ -1285,7 +1395,20 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--creek")
+    if (arg == "--years" || arg == "--seed") {
+      if (++i >= argc)
+        throw std::runtime_error("Expected integer");
+      double value = cryo::number(argv[i]);
+      if (value != std::floor(value) || value < 0 ||
+          value > (arg == "--years" ? 10000. : 4294967295.))
+        throw std::runtime_error("Invalid years or seed");
+      if (arg == "--years")
+        startYears = int(value);
+      else
+        terrainSeed = unsigned(value);
+    } else if (arg == "--meander")
+      scene = Scene::Meander;
+    else if (arg == "--creek")
       scene = Scene::Creek;
     else if (arg == "--refuel")
       scene = Scene::Refuel;
@@ -1343,7 +1466,8 @@ int main(int argc, char **argv) try {
       mode == "--gate-cycle" || mode == "--benchmark" ||
       mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
       mode == "--settle") {
-    run(nullptr, mode, samples, scene, gate, transferCase);
+    run(nullptr, mode, samples, scene, gate, transferCase, startYears,
+        terrainSeed);
     return 0;
   }
   if (!glfwInit())
@@ -1358,7 +1482,8 @@ int main(int argc, char **argv) try {
   if (!window)
     throw std::runtime_error("Window creation failed");
   while (true) {
-    Scene selected = run(window, mode, samples, scene, gate, transferCase);
+    Scene selected = run(window, mode, samples, scene, gate, transferCase,
+                         startYears, terrainSeed);
     if (selected == scene)
       break;
     scene = selected;

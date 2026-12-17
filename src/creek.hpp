@@ -10,7 +10,14 @@
 namespace creek {
 constexpr int width = 1586, height = 992;
 constexpr size_t bytes = width * height * 4;
-inline void load(uint32_t *pixels) {
+constexpr size_t plainBytes = 1254 * 1254 * 4;
+inline void load(bool plain, uint32_t *pixels) {
+  if (plain) {
+    std::ifstream input(SHADER_DIR "/alluvium.rgba", std::ios::binary);
+    if (!input.read(reinterpret_cast<char *>(pixels), plainBytes))
+      throw std::runtime_error("Missing sediment texture");
+    return;
+  }
   std::ifstream file(SHADER_DIR "/ravine.rgba", std::ios::binary);
   if (!file.read(reinterpret_cast<char *>(pixels), bytes))
     throw std::runtime_error("Missing ravine environment");

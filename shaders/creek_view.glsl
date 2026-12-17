@@ -62,8 +62,11 @@ vec3 stone(vec2 p, float h, vec3 n) {
   vec3 tint = mix(vec3(.054, .059, .068), vec3(.22, .19, .16),
                   smoothstep(.27, .75, mottling));
   vec3 sun = normalize(vec3(-.69, .55, .44));
+  vec2 tc = p * vec2(.45, .65) + mottling * .06;
+  vec3 basalt = plate(vec2(.8, .32) + .064 * sin(tc * 3.14)).rgb;
+  tint = mix(tint, basalt * basalt, .69);
   return tint * (.63 + .37 * fissure) * (.56 + .78 * grit) *
-         (.31 + .69 * smoothstep(.02, .26, h)) *
+         (.22 + .95 * smoothstep(.01, .27, h)) *
          (vec3(.38, .47, .65) + vec3(1.12, .96, .78) * max(0., dot(n, sun)));
 }
 void shade(int i) {
@@ -107,6 +110,15 @@ void shade(int i) {
   vec3 ray = normalize(vec3(axis.x, grade - slope, 1.));
   vec3 normal = normalize(vec3(-grad.x, 1., -grad.y));
   vec3 dry = stone(p, h, normal);
+  float shade = 1.;
+  for (int j = 1; j <= 6; j++) {
+    float offset = .055 * j * j;
+    float height = surface(p + vec2(-.76, .66) * offset).x;
+    shade = min(shade,
+                1. - .73 * smoothstep(.0, .11 + offset * .24,
+                                      height - sampleWater.x - offset * .38));
+  }
+  dry *= shade;
   vec3 rgb = dry;
   if (depth > .002) {
     int index = nearest(p);
@@ -127,8 +139,12 @@ void shade(int i) {
     float grainy = noise(p * 130. + seconds * 6.);
     float aeration = sampleWater.z;
     float rough =
-        .215 + .4 * aeration + .22 * smoothstep(.15, .55, length(grad));
-    grad *= .78;
+        .33 + .43 * aeration + .25 * smoothstep(.15, .55, length(grad));
+    vec2 ridges = vec2(fractal(3.9 * a + warp), fractal(4.3 * a + 17.));
+    ridges = mix(ridges, vec2(fractal(3.9 * b + warp), fractal(4.3 * b + 17.)),
+                 blend);
+    grad += .39 * (ridges - .5);
+    grad *= .91;
     grad += rough * (vec2(crosswave, ripple) - .5) + .08 * (grainy - .5);
     normal = normalize(vec3(-grad.x, 1., -grad.y));
     vec3 reflected = reflect(ray, normal);
@@ -141,7 +157,7 @@ void shade(int i) {
     vec3 gravel = mix(vec3(.038, .044, .048), vec3(.35, .254, .14),
                       fractal(bottom * 4.)) *
                   (.34 + .67 * noise(bottom * 76.));
-    vec3 volume = mix(vec3(.014, .064, .092), vec3(.115, .087, .051), load) *
+    vec3 volume = mix(vec3(.004, .048, .077), vec3(.08, .067, .042), load) *
                   (.65 + .4 * ripple);
     vec3 body = mix(volume, gravel, through);
     float cosine = clamp(dot(normal, -ray), 0., 1.);
@@ -151,23 +167,31 @@ void shade(int i) {
         .5 * reflectedSky +
         .25 * (environment(normalize(reflected + vec3(.11, .055, 0))) +
                environment(normalize(reflected - vec3(.11, .055, 0))));
-    reflectedSky = mix(reflectedSky, vec3(.45, .6, .77), .15);
-    vec3 waterColor = mix(body, reflectedSky, f);
+    reflectedSky = mix(reflectedSky, vec3(.35, .52, .7), .06);
+    float undercut = smoothstep(0., .32, depth);
+    vec3 waterColor = mix(body, reflectedSky * vec3(.7, .82, .98), f) *
+                      mix(.23, 1., undercut);
+    waterColor *= .39 + .61 * shade;
     float glare =
         pow(max(0., dot(reflected, normalize(vec3(-.28, .41, 1.)))), 420.);
     waterColor += vec3(1., .89, .71) * glare * .42;
     float streak = mix(fractal(a * vec2(5., 2.) + warp),
                        fractal(b * vec2(5., 2.) + warp), blend);
-    float pattern =
-        1.15 * (ripple - .5) + .75 * (streak - .5) + .45 * (grainy - .5);
-    float wash = clamp(
-        1.53 * aeration + .16 * smoothstep(.08, .38, length(grad)), 0., 1.1);
+    float pattern = 1.48 * (ripple - .5) + .93 * (streak - .5) +
+                    .59 * (grainy - .5) + .72 * (ridges.x - .5);
+    float wash =
+        clamp(1.59 * aeration + .19 * smoothstep(.09, .6, length(grad)) +
+                  .24 * (1. - undercut),
+              0., 1.1);
+    wash *= .65 + .78 * streak;
     float foam =
         smoothstep(.17, .95, wash + pattern) * smoothstep(.015, .23, wash);
     foam = mix(foam, .82, .16 * wash);
-    foam += min(.75, float(spray[i]) * .00072);
-    vec3 white = vec3(.72, .83, .97) * (.54 + .5 * ripple + .22 * grainy);
+    foam += min(.75, float(spray[i]) * .0016 * min(1., z * z * .007));
+    vec3 white = vec3(.74, .85, 1.) * (.46 + .5 * ripple + .29 * grainy) *
+                 (.55 + .45 * shade);
     waterColor = mix(waterColor, white, clamp(foam, 0., 1.));
+    waterColor *= .64 + .36 * smoothstep(.0, 1.3, 4. - abs(p.x));
     rgb = mix(dry, waterColor, smoothstep(.002, .032, depth));
   }
   if (calm != 0) {
