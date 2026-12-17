@@ -9,9 +9,14 @@ layout(std430, binding = 10) buffer Landscape {
   uint outflow;
   uint crossings;
   uint closedLeaks;
-  uint padding;
+  uint emissions;
+  vec4 body;
+  int reaction;
+  uint contacts, impulses, impacts;
+  vec4 mist[65536];
   vec2 terrainPixels[];
 };
+#include "geometry.glsl"
 float bend(float x) {
   return 20 + 4.3 * sin((x - damX) * 0.084) * smoothstep(4, 17, abs(x - damX));
 }
@@ -19,6 +24,8 @@ float riverFloor(float x) {
   return sill + 0.073 * max(0, 42 - x) - 0.081 * max(0, x - 50);
 }
 float bed(vec2 p) {
+  if (scene >= falls)
+    return ledge(vec3(p.x, 0, p.y));
   float side = abs(p.y - bend(p.x));
   float width = 5.8 + 1.15 * sin(p.x * 0.17);
   float bank = max(0, side - width);

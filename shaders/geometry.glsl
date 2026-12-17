@@ -1,0 +1,84 @@
+const int falls = 4, turbine = 5, blast = 6, dropScene = 7, pipes = 8;
+const int mistSlots = 32768;
+const vec3 hub = vec3(36, 17, 16);
+float boxDistance(vec3 q, vec3 halfSize) {
+  vec3 d = abs(q) - halfSize;
+  return length(max(d, 0)) + min(0., max(d.x, max(d.y, d.z)));
+}
+float ledge(vec3 p) {
+  if (scene == falls && p.x < 21)
+    return 34.;
+  if (scene == turbine && p.x < 20)
+    return 32.;
+  return 1.;
+}
+vec2 sector(vec2 p, float angle) {
+  float c = cos(angle), s = sin(angle);
+  vec2 q = mat2(c, -s, s, c) * p;
+  if (q.x < 0.)
+    q = -q;
+  if (abs(q.y) > q.x)
+    q = sign(q.y) * vec2(q.y, -q.x);
+  return q.y > .41421356 * q.x    ? vec2(q.x + q.y, q.y - q.x) * .70710678
+         : q.y < -.41421356 * q.x ? vec2(q.x - q.y, q.y + q.x) * .70710678
+                                  : q;
+}
+float rotor(vec3 p) {
+  vec3 q = p - hub;
+  vec2 r = sector(q.xy, body.x);
+  float shaft = max(length(q.xy) - 2.4, abs(q.z) - 14.);
+  float blade = boxDistance(vec3(r.x - 7., r.y + .17 * (r.x - 7.), q.z),
+                            vec3(5.5, .72, 8));
+  return min(shaft, blade);
+}
+float casting(vec3 p) {
+  vec3 q = p - vec3(36, body.z, 16);
+  vec2 spoke = sector(q.xz, 0.);
+  float ring = length(vec2(length(q.xz) - 9., q.y)) - 1.75;
+  float arms =
+      boxDistance(vec3(spoke.x - 5., q.y, spoke.y), vec3(4., 1.1, .95));
+  float bore = max(abs(length(q.xz) - 2.5) - 1., abs(q.y) - 2.6);
+  return min(ring, min(arms, bore));
+}
+float pipeGap(vec3 p) {
+  float x = clamp((p.x - 11.) / 32., 0., 1.);
+  float fork = sin(3.14159265 * x);
+  float mid = 37. - .37 * p.x;
+  vec2 d =
+      vec2(abs(p.y - mid) - 6.8 * fork, p.z - 16. - 4. * sin(6.283185 * x));
+  return 3.9 - length(d);
+}
+float chute(vec3 p) {
+  float floorY = 12. - .55 * (p.x - 49.);
+  float side = abs(p.z - 16. - 4. * sin((p.x - 49.) * .19));
+  return max(max(49. - p.x, p.x - 66.),
+             max(max(side - 7., floorY - 1. - p.y),
+                 min(p.y - floorY, max(6. - side, p.y - floorY - 6.))));
+}
+float geometry(vec3 p) {
+  if (scene == falls || scene == turbine) {
+    float rock = min(max(p.x - (scene == falls ? 21. : 20.),
+                         p.y - (scene == falls ? 34. : 32.)),
+                     max(max(p.x - 20., 8. - abs(p.z - 16.)), p.y - 39.));
+    return scene == falls ? rock : min(rock, rotor(p));
+  }
+  if (scene == dropScene)
+    return casting(p);
+  if (scene == pipes)
+    return min(max(abs(pipeGap(p) + .7) - .7, p.x - 48.), chute(p));
+  return 100.;
+}
+vec3 solidNormal(vec3 p) {
+  vec2 e = vec2(.035, 0);
+  vec3 g = vec3(geometry(p + e.xyy) - geometry(p - e.xyy),
+                geometry(p + e.yxy) - geometry(p - e.yxy),
+                geometry(p + e.yyx) - geometry(p - e.yyx));
+  return length(g) > .0001 ? normalize(g) : vec3(0, 1, 0);
+}
+vec3 boundaryVelocity(vec3 p) {
+  if (scene == turbine && p.x > 21.)
+    return body.y * vec3(hub.y - p.y, p.x - hub.x, 0);
+  if (scene == dropScene)
+    return vec3(0, body.w, 0);
+  return vec3(0);
+}

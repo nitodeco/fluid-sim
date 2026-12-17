@@ -130,7 +130,10 @@ void footbridge(vec3 eye, vec3 direction, inout float depth, inout vec3 color) {
     }
   }
 }
+#include "apparatus.glsl"
 vec2 landscape(vec3 eye, vec3 direction) {
+  if (scene >= falls)
+    return apparatus(eye, direction);
   vec3 side;
   vec2 hit =
       interval(eye, direction, vec3(-45, -2, -90), vec3(175, 40, 125), side);
@@ -199,6 +202,8 @@ vec4 backdropAt(ivec2 pos, vec3 eye, vec3 direction) {
     float wet = smoothstep(0.01, 0.34, fill(ground + vec3(0, 0.7, 0)));
     result.rgb *= mix(vec3(1), vec3(0.52, 0.48, 0.46), wet);
   }
+  if (scene >= falls)
+    return result;
   footbridge(eye, direction, result.w, result.rgb);
   if (scene == damScene)
     drawDam(eye, direction, result.w, result.rgb);

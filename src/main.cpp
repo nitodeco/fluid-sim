@@ -21,7 +21,27 @@ constexpr float cellMeters = 0.08f;
 constexpr int pressureIterations = 16;
 static_assert(nx % 2 == 0);
 
-enum class Scene { Tank, River, Dam, Bay };
+enum class Scene {
+  Tank,
+  River,
+  Dam,
+  Bay,
+  Waterfall,
+  Turbine,
+  Blast,
+  Drop,
+  Pipes
+};
+constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
+                                 "pipes"};
+constexpr int mistSlots = 32768;
+struct Mechanics {
+  uint32_t outlet, upper, lower, emissions;
+  float angle, omega, height, speed;
+  int32_t reaction;
+  uint32_t contacts, impulses, impacts;
+};
+static_assert(sizeof(Mechanics) == 48);
 constexpr int valleyWidth = 120, valleyHeight = 28, valleyDepth = 40;
 struct Material {
   float densityKgM3, dynamicViscosityPaS, tensionNm, refractiveIndex;
@@ -228,12 +248,18 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
           ? std::to_string(settings.samplesPerCell / 80) + "x-"
       : settings.samplesPerCell == 8 ? "light-"
                                      : "";
-  std::ofstream output(prefix + (settings.scene == Scene::River ? "river.ppm"
-                                 : settings.scene == Scene::Dam ? "dam.ppm"
-                                 : settled                      ? "settled.ppm"
-                                 : isOil ? "oil.ppm"
-                                         : "dam-break.ppm"),
-                       std::ios::binary);
+  std::ofstream output(
+      prefix +
+          (settings.scene >= Scene::Waterfall
+               ? std::string(
+                     labNames[int(settings.scene) - int(Scene::Waterfall)]) +
+                     ".ppm"
+           : settings.scene == Scene::River ? "river.ppm"
+           : settings.scene == Scene::Dam   ? "dam.ppm"
+           : settled                        ? "settled.ppm"
+           : isOil                          ? "oil.ppm"
+                                            : "dam-break.ppm"),
+      std::ios::binary);
   output << "P6\n" << width << " " << height << "\n255\n";
   for (int i = 0; i < width * height; i++)
     for (int channel = 2; channel >= 0; channel--)
@@ -315,9 +341,14 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate) {
   const bool bay = scene == Scene::Bay;
+  const bool lab = scene >= Scene::Waterfall;
+  const int experiment = int(scene) - int(Scene::Waterfall);
   Settings settings;
   if (samples == 0)
-    samples = scene == Scene::Tank ? 100 : scene == Scene::Dam ? 120 : 160;
+    samples = lab ? (scene == Scene::Drop || scene == Scene::Blast ? 48 : 80)
+              : scene == Scene::Tank ? 100
+              : scene == Scene::Dam  ? 120
+                                     : 160;
   const bool dense = samples > 8;
   settings.samplesPerCell = samples;
   settings.raysPerAxis = samples == 8000  ? 80
@@ -348,9 +379,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.angle = 0.39f;
     settings.elevation = 0.93f;
   }
+  if (lab) {
+    settings.grid[0] = 72;
+    settings.grid[1] = 52;
+    settings.grid[2] = 32;
+    settings.angle = scene == Scene::Pipes ? -.16f : .26f;
+    settings.elevation = scene == Scene::Pipes ? .21f : .36f;
+  }
   const int cellCount = settings.cells();
   const int volumeCells =
-      valley ? (scene == Scene::Dam ? 7040 : 6264) : baseCount / 8;
+      lab      ? std::array{7800, 6400, 21000, 21000, 2600}[experiment]
+      : valley ? (scene == Scene::Dam ? 7040 : 6264)
+               : baseCount / 8;
   const int count = bay ? cellCount : volumeCells * samples;
   Scene nextScene = scene;
   bool initialize = true;
@@ -476,13 +516,17 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         allocate(*device, gpu, cellCount * 16),
         allocate(*device, gpu,
                  (settings.grid[0] + settings.grid[1]) *
-                     (settings.grid[2] + settings.grid[1]) * sizeof(uint32_t)),
+                         (settings.grid[2] + settings.grid[1]) *
+                         sizeof(uint32_t) +
+                     (lab ? pixelCount * sizeof(uint32_t) : 0)),
         allocate(*device, gpu,
                  settings.grid[0] * settings.grid[2] * sizeof(uint32_t)),
         allocate(*device, gpu, lightTexels * sizeof(uint32_t)),
         allocate(*device, gpu, pixelCount * sizeof(uint32_t)),
         allocate(*device, gpu, 2 * cellCount * sizeof(uint32_t)),
-        allocate(*device, gpu, 16 + (valley ? pixelCount * 8 : 0)),
+        allocate(*device, gpu,
+                 sizeof(Mechanics) + mistSlots * 32 +
+                     ((valley || lab) ? pixelCount * 8 : 0)),
         allocate(*device, gpu, particleBytes),
         allocate(*device, gpu, count * sizeof(uint32_t)),
         allocate(*device, gpu,
@@ -613,6 +657,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         nextScene = Scene::Dam;
       if (glfwGetKey(window, GLFW_KEY_F4) || glfwGetKey(window, GLFW_KEY_B))
         nextScene = Scene::Bay;
+      for (int index = 0; index < int(labNames.size()); ++index)
+        if (glfwGetKey(window, GLFW_KEY_F5 + index))
+          nextScene = Scene(int(Scene::Waterfall) + index);
       if (nextScene != scene)
         break;
       if (scene == Scene::Dam) {
@@ -705,6 +752,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                      : std::format("{:.0f} FPS", titleFrames / seconds));
         else
           title = "B Bay | " + title;
+        if (lab)
+          title = std::format("{} | {:.0f} FPS | R replay | Space pause | "
+                              "Arrows orbit | +/- zoom",
+                              labNames[experiment], titleFrames / seconds);
+        title += " | F5 Falls F6 Turbine F7 Blast F8 Drop F9 Pipes";
         glfwSetWindowTitle(window, title.c_str());
         titleStart = frameStart;
         titleFrames = 0;
@@ -776,7 +828,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     };
     cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
     if (initialize) {
-      dispatch(9, count);
+      dispatch(9, lab ? std::max(count, mistSlots) : count);
       initialize = false;
       // Dense substeps gather particles for the next substep as they move.
       if (dense && !bay) {
@@ -830,6 +882,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                                sets[parity], {});
       }
       for (int substep = 0; substep < stepCount; substep++) {
+        settings.simulationSeconds = steps * settings.dt;
         dispatch(0, cellCount);
         if (!dense)
           dispatch(1, count);
@@ -850,6 +903,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         if (dense)
           dispatch(8, cellCount);
         dispatch(6, count);
+        if (lab)
+          dispatch(17, mistSlots);
         steps++;
       }
       settings.simulationSeconds = steps * settings.dt;
@@ -857,10 +912,11 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           (settings.angle != cachedView.angle ||
                            settings.elevation != cachedView.elevation ||
                            settings.zoom != cachedView.zoom);
-      settings.terrainStride = moving ? 4 : 1;
+      settings.terrainStride = lab ? 2 : moving ? 4 : 1;
       const bool refreshTerrain =
-          valley && (moving || cachedView.scene != scene ||
-                     cachedView.terrainStride != settings.terrainStride);
+          lab ||
+          (valley && (moving || cachedView.scene != scene ||
+                      cachedView.terrainStride != settings.terrainStride));
       cachedView = settings;
       measure(0);
       cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
@@ -877,6 +933,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         if (pass == 2)
           items = std::max(items, lightRays);
         dispatch(pass, items);
+        if (lab && pass == 1)
+          dispatch(9, mistSlots);
         if (breakdown && (pass == 1 || pass == 5)) {
           measure(pass == 1 ? 1 : 2);
           cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
@@ -1001,6 +1059,18 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
             (mode != "--sample" && gate >= 0.1f && !crossed))))
         throw std::runtime_error("Invalid valley flow");
     }
+    if (lab) {
+      auto stats = *static_cast<const Mechanics *>(
+          device->mapMemory(*buffers[10].memory, 0, sizeof(Mechanics)));
+      device->unmapMemory(*buffers[10].memory);
+      std::cout << "Outlet " << stats.outlet << " branches " << stats.upper
+                << " / " << stats.lower << " mist " << stats.emissions
+                << " contacts " << stats.contacts << " impulses "
+                << stats.impulses << " impacts " << stats.impacts << " rotor "
+                << stats.angle << " rad " << stats.omega << " rad/s body "
+                << stats.height * cellMeters << " m "
+                << stats.speed * cellMeters << " m/s\n";
+    }
     checkPressure(*device, *buffers[1].memory, cellCount);
     check(*device, *buffers[parity ? 11 : 0].memory, *buffers[3].memory,
           *buffers[2].memory, mode, settings);
@@ -1017,6 +1087,8 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
+             "  F5 --waterfall, F6 --turbine, F7 --blast, F8 --drop, F9 "
+             "--pipes. R restarts.\n"
              "  Bay grid spacing in metres: 0.5 --light, 1/3 default, 0.25 "
              "--high. --ultra spans 1280 x 512 m at 0.25 m.\n"
              "  --bay-endurance runs a minute of simulated coastal flow.\n"
@@ -1028,7 +1100,17 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--bay")
+    if (arg == "--waterfall")
+      scene = Scene::Waterfall;
+    else if (arg == "--turbine")
+      scene = Scene::Turbine;
+    else if (arg == "--blast")
+      scene = Scene::Blast;
+    else if (arg == "--drop")
+      scene = Scene::Drop;
+    else if (arg == "--pipes")
+      scene = Scene::Pipes;
+    else if (arg == "--bay")
       scene = Scene::Bay;
     else if (arg == "--river")
       scene = Scene::River;

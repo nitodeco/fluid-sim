@@ -177,6 +177,7 @@ vec3 rippleNormal(vec3 world, vec3 normal, float foam, float pixelMeters) {
 
 shared uint visibleCount;
 shared uint visibleIds[128];
+int hazeOffset() { return (grid.x + grid.y) * (grid.z + grid.y); }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
   mat3 basis = cameraBasis();
@@ -184,6 +185,36 @@ void main() {
   vec3 eye = cameraEye(back);
   float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
+  if (pass == 9) {
+    vec4 m = mist[id * 2];
+    if (m.w > 0.) {
+      vec3 offset = m.xyz - eye;
+      float depth = -dot(offset, back);
+      vec2 point =
+          center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
+      float drag = mist[id * 2 + 1].w;
+      float life = smoothstep(.0, .18, m.w);
+      if (drag < 13.)
+        sprayDrop(point, depth, .44 * life * zoom);
+      else {
+        for (int y = -2; y <= 2; y++)
+          for (int x = -2; x <= 2; x++) {
+            ivec2 pixel = ivec2(point) + ivec2(x, y);
+            if (any(lessThan(pixel, ivec2(0))) ||
+                any(greaterThanEqual(pixel, screen)))
+              continue;
+            int targetPixel = indexOf(pixel);
+            if (depth > uintBitsToFloat(pixels[targetPixel].depth) ||
+                depth > terrainSample(pixel / terrainStride).w)
+              continue;
+            vec2 delta = vec2(pixel) + .5 - point;
+            atomicAdd(columns[hazeOffset() + targetPixel],
+                      uint(40. * life * exp(-.35 * dot(delta, delta))));
+          }
+      }
+    }
+    return;
+  }
   if (pass == 1) {
     uint lane = gl_LocalInvocationIndex;
     if (lane == 0)
@@ -228,7 +259,8 @@ void main() {
     }
     if (samplesPerCell > 80)
       worldRadius *= pow(80.0 / samplesPerCell, 1.0 / 3.0);
-    if (froth > 0.32 && identity % max(8, samplesPerCell / 10) == 0) {
+    if (scene < falls && froth > 0.32 &&
+        identity % max(8, samplesPerCell / 10) == 0) {
       float seed = randomUnit(identity);
       float age =
           0.24 * fract(simulationSeconds / 0.24 + randomUnit(identity + 2u));
@@ -290,6 +322,8 @@ void main() {
     if (id < grid.x * grid.z)
       heights[id] = 0;
 
+    if (scene >= falls)
+      columns[hazeOffset() + id] = 0;
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
     if (id < (grid.x + grid.y) * (grid.z + grid.y))
@@ -337,6 +371,20 @@ void main() {
         color +=
             keyRadiance * specularKey(normal, -ray, mix(0.055, 0.32, foam));
       }
+      if (scene == dropScene || scene == turbine || scene == pipes) {
+        vec3 through = refract(ray, normal, 1. / refractiveIndex);
+        vec3 shift = through - ray;
+        float path = clamp(backdrop.w - z, 0., 20.);
+        vec2 shiftPixels = vec2(dot(shift, right), -dot(shift, up)) * path *
+                           focal / (z + path);
+        vec4 object =
+            terrainSample(ivec2((vec2(pos) + shiftPixels) / terrainStride));
+        float distance = object.w - z;
+        if (distance > 0. && distance < 32.) {
+          vec3 attenuation = exp(-vec3(1.45, .78, .62) * distance * cellMeters);
+          color = mix(color, object.rgb, attenuation * .87);
+        }
+      }
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
         vec3 p = world * cellMeters;
@@ -355,6 +403,9 @@ void main() {
       float coverage = 1 - float(spray & 255u) / 255;
       color = mix(color, vec3(1.45, 1.74, 1.92), coverage);
     }
+    if (scene >= falls)
+      color = mix(color, vec3(.85, 1.04, 1.21),
+                  1. - exp(-.0014 * float(columns[hazeOffset() + id])));
     shaded[id] = packUnorm4x8(vec4(displayColor(color.bgr), 1));
   } else if (pass == 7) {
     rgba[id] = packUnorm4x8(vec4(antialias(pos), 1));

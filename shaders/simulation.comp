@@ -45,6 +45,7 @@ vec3 samplePoint(uint id) {
   h = (h ^ (h >> 16)) * 2246822519u;
   return vec3(h >> 8) / 16777216.0;
 }
+#include "mechanics.glsl"
 void seedValley(int id, bool inlet) {
   vec3 r = samplePoint(identities[id] + 1u);
   bool reservoir = scene == damScene;
@@ -168,8 +169,56 @@ void transfer(int id, bool scatter) {
   else if (samplesPerCell > 8 && !outer && occupancy > samplesPerCell * 4 / 5)
     particle.position.w = 0;
   vec3 previous = pos;
-  pos += velocity * dt;
-  if (scene != 0) {
+  if (scene >= falls) {
+    if (scene == blast) {
+      float age = simulationSeconds - .42;
+      vec3 d = pos - vec3(36, 6., 16);
+      float radius = length(d);
+      if (age >= 0. && age < .13 && radius < 1. + 62. * age) {
+        vec3 n = d / max(radius, .001);
+        float expansion = 64. + 7. * sin(d.x * 1.3) * cos(d.z * 1.8);
+        velocity += n * max(0., expansion - dot(n, velocity));
+        velocity.y += max(0., n.y) * 3.;
+        foam = 1.;
+        atomicAdd(impulses, 1u);
+      }
+    }
+    int segments =
+        scene == pipes || scene == turbine || scene == dropScene ? 2 : 1;
+    for (int step = 0; step < segments; step++) {
+      vec3 start = pos;
+      pos += velocity * (dt / segments);
+      if (scene != blast)
+        solidContact(start, pos, velocity);
+    }
+    if (scene == pipes && previous.x < 27. && pos.x >= 27.) {
+      if (pos.y > 27.)
+        atomicAdd(crossings, 1u);
+      else
+        atomicAdd(closedLeaks, 1u);
+    }
+    if (scene == falls || scene == turbine || scene == pipes) {
+      if (pos.x > 69. || (scene == pipes && pos.y < 1.7)) {
+        atomicAdd(outflow, 1u);
+        seedExperiment(id, true);
+        return;
+      }
+      if (pos.x < 5. && pos.y > 29.)
+        velocity.x = max(velocity.x, scene == falls   ? 18.
+                                     : scene == pipes ? 26.
+                                                      : 38.);
+      if (scene == pipes && pos.x < 48. && pipeGap(pos) > 0.)
+        velocity.x = max(velocity.x, 12.);
+      if (pos.y < 7. && pos.x > 21.)
+        velocity.x += dt * 8.;
+      if (pos.y < 9. && incoming.y < -35. && velocity.y - incoming.y > 4.) {
+        foam = 1.;
+        atomicAdd(impacts, 1u);
+      }
+    }
+  } else
+    pos += velocity * dt;
+  if (scene == riverScene || scene == damScene) {
     constrainValley(id, previous, pos, velocity);
     if (pos.x >= 118)
       return;
@@ -298,16 +347,32 @@ void main() {
     sortParticles(id);
     return;
   }
+  if (pass == 17) {
+    advanceMist(id);
+    return;
+  }
   if (pass == 9) {
+    if (scene >= falls && id < mistSlots) {
+      mist[2 * id] = vec4(0);
+      mist[2 * id + 1] = vec4(0);
+    }
     if (id == 0) {
       outflow = 0;
       crossings = 0;
       closedLeaks = 0;
+      body = vec4(0, 0, 39, 0);
+      contacts = 0;
+      impulses = 0;
+      impacts = 0;
+      emissions = 0;
+      reaction = 0;
     }
     if (id >= grid.w)
       return;
     identities[id] = uint(id);
-    if (scene != 0)
+    if (scene >= falls)
+      seedExperiment(id, false);
+    else if (scene != 0)
       seedValley(id, false);
     else {
 #ifndef PACKED_PARTICLES
@@ -388,7 +453,9 @@ void main() {
     if (samplesPerCell == 8)
       cells[id].initial.xyz = initial;
     // Keep positive face weights for the light solver's velocity gather.
-    if (scene != 0 && !liquid(id) && pos.y + 0.5 < bed(vec2(pos.xz) + 0.5))
+    if (scene != 0 && !liquid(id) &&
+        (scene >= falls ? geometry(vec3(pos) + .5) < 0.
+                        : pos.y + 0.5 < bed(vec2(pos.xz) + 0.5)))
       cells[id].weights.x = -1;
     vec3 gradient;
     for (int axis = 0; axis < 3; axis++)
@@ -427,7 +494,10 @@ void main() {
     }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
-        velocity[axis] = 0;
+        velocity[axis] =
+            scene >= falls && pos[axis] > 1 && pos[axis] < grid[axis] - 1
+                ? boundaryVelocity(vec3(pos) + .5 - .5 * vec3(axes[axis]))[axis]
+                : 0.;
     cells[id].velocity.xyz = velocity;
   } else if (pass == 3 && liquid(id)) {
     float divergence = 0, count = 0;
@@ -477,7 +547,10 @@ void main() {
     }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
-        velocity[axis] = 0;
+        velocity[axis] =
+            scene >= falls && pos[axis] > 1 && pos[axis] < grid[axis] - 1
+                ? boundaryVelocity(vec3(pos) + .5 - .5 * vec3(axes[axis]))[axis]
+                : 0.;
     cells[id].velocity.xyz = velocity;
     cells[id].initial.w = pressure[id].x;
     cells[id].velocity.w =
