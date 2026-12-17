@@ -25,7 +25,8 @@ float shadow(vec2 position) {
                     float(columns[columnIndex(cell + ivec2(1, 0))]), f.x);
   float upper = mix(float(columns[columnIndex(cell + ivec2(0, 1))]),
                     float(columns[columnIndex(cell + ivec2(1, 1))]), f.x);
-  return 1 - exp(-0.23 * cellMeters * mix(lower, upper, f.y));
+  return 1 - exp(-0.23 * cellMeters * (8.0 / samplesPerCell) *
+                 mix(lower, upper, f.y));
 }
 // The low byte follows the nearest depth through atomicMin.
 const uint sprayFlag = 128u;
@@ -114,6 +115,8 @@ vec3 antialias(ivec2 pos) {
                       mix(0.5 * (north + south), 0.5 * corners, f.x), f.y);
   return mix(center, filtered, 0.72 * smoothstep(0.045, 0.17, contrast));
 }
+shared uint visibleCount;
+shared uint visibleIds[128];
 void main() {
   int id = int(gl_GlobalInvocationID.x);
   mat3 basis = cameraBasis();
@@ -122,16 +125,24 @@ void main() {
   float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
   if (pass == 1) {
-    if (id >= grid.w)
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0)
+      visibleCount = 0;
+    barrier();
+    if (id < grid.w) {
+      vec4 particle = particles[id].position;
+      if (particle.w > 0.3)
+        atomicMax(heights[int(particle.x) + grid.x * int(particle.z)],
+                  floatBitsToUint(particle.y));
+      vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
+      atomicAdd(columns[columnIndex(ivec2(projected + 0.5 * grid.y))], 1);
+      if (particle.w > 0)
+        visibleIds[atomicAdd(visibleCount, 1)] = uint(id);
+    }
+    barrier();
+    if (lane >= visibleCount)
       return;
-    vec3 particle = particles[id].position.xyz;
-    if (particles[id].position.w > 0.3)
-      atomicMax(heights[int(particle.x) + grid.x * int(particle.z)],
-                floatBitsToUint(particle.y));
-    vec2 projected = particle.xz - (particle.y - 1) * light.xz / light.y;
-    atomicAdd(columns[columnIndex(ivec2(projected + 0.5 * grid.y))], 1);
-    if (particles[id].position.w == 0)
-      return;
+    id = int(visibleIds[lane]);
     vec3 rel = particles[id].position.xyz - eye;
     float z = -dot(rel, back);
     vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;

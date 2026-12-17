@@ -16,48 +16,78 @@ int indexOf(ivec3 pos) {
 }
 bool liquid(int id) { return cells[id].weights.w > 0; }
 const float scale = 4096.0;
+const float flip = 0.855;
+vec3 gatherDense(vec3 pos, vec3 incoming) {
+  vec3 fraction = fract(pos - 0.5);
+  vec4 correction = vec4(0);
+  [[unroll]] for (int corner = 0; corner < 8; corner++) {
+    ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+    ivec3 node = ivec3(pos - 0.5) + offset;
+    vec3 factors = mix(1 - fraction, fraction, vec3(offset));
+    correction += pressure[node.x + grid.x * (node.y + grid.y * node.z)] *
+                  (factors.x * factors.y * factors.z);
+  }
+  return incoming * flip + correction.xyz / max(0.001, correction.w);
+}
 void transfer(int id, bool scatter) {
   vec3 pos = particles[id].position.xyz;
   vec3 velocity = particles[id].velocity.xyz;
   if (scatter)
     atomicAdd(cells[indexOf(ivec3(pos))].weights.w, 1);
-  [[unroll]] for (int axis = 0; axis < 3; axis++) {
-    // Each component lives on the lower face perpendicular to its axis.
-    vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
-    vec3 fraction = fract(face);
-    float pic = 0, delta = 0, total = 0;
-    [[unroll]] for (int corner = 0; corner < 8; corner++) {
-      ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
-      ivec3 node = ivec3(face) + offset;
-      int neighbor = node.x + grid.x * (node.y + grid.y * node.z);
-      vec3 factors = mix(1 - fraction, fraction, vec3(offset));
-      float weight = factors.x * factors.y * factors.z;
-      if (scatter) {
-        atomicAdd(cells[neighbor].momentum[axis],
-                  int(round(velocity[axis] * weight * scale)));
-        atomicAdd(cells[neighbor].weights[axis], int(round(weight * scale)));
-      } else if (cells[neighbor].weights[axis] > 0) {
-        float updated = cells[neighbor].velocity[axis];
-        pic += updated * weight;
-        delta += (updated - cells[neighbor].initial[axis]) * weight;
-        total += weight;
-      }
+  if (samplesPerCell > 8) {
+    if (scatter) {
+      int cell = indexOf(ivec3(pos));
+      ivec3 momentum = ivec3(round(velocity * scale));
+      atomicAdd(cells[cell].momentum.x, momentum.x);
+      atomicAdd(cells[cell].momentum.y, momentum.y);
+      atomicAdd(cells[cell].momentum.z, momentum.z);
+      return;
     }
-    if (!scatter && total > 0)
-      velocity[axis] = mix(velocity[axis] + delta / total, pic / total, 0.055);
+    velocity = gatherDense(pos, velocity);
+  } else {
+    [[unroll]] for (int axis = 0; axis < 3; axis++) {
+      // Each component lives on the lower face perpendicular to its axis.
+      vec3 face = pos - 0.5 + 0.5 * vec3(axes[axis]);
+      vec3 fraction = fract(face);
+      float pic = 0, delta = 0, total = 0;
+      [[unroll]] for (int corner = 0; corner < 8; corner++) {
+        ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+        ivec3 node = ivec3(face) + offset;
+        int neighbor = node.x + grid.x * (node.y + grid.y * node.z);
+        vec3 factors = mix(1 - fraction, fraction, vec3(offset));
+        float weight = factors.x * factors.y * factors.z;
+        if (scatter) {
+          atomicAdd(cells[neighbor].momentum[axis],
+                    int(round(velocity[axis] * weight * scale)));
+          atomicAdd(cells[neighbor].weights[axis], int(round(weight * scale)));
+        } else if (cells[neighbor].weights[axis] > 0) {
+          float updated = cells[neighbor].velocity[axis];
+          pic += updated * weight;
+          delta += (updated - cells[neighbor].initial[axis]) * weight;
+          total += weight;
+        }
+      }
+      if (!scatter && total > 0)
+        velocity[axis] =
+            mix(velocity[axis] + delta / total, pic / total, 0.055);
+    }
+    if (scatter)
+      return;
   }
-  if (scatter)
-    return;
   velocity = clamp(velocity, vec3(-92), vec3(92));
   ivec3 cell = ivec3(pos);
   int neighbors = 0;
+  bool outer = false;
   for (int axis = 0; axis < 3; axis++) {
-    neighbors += int(liquid(indexOf(cell + axes[axis]))) +
-                 int(liquid(indexOf(cell - axes[axis])));
+    bool plus = liquid(indexOf(cell + axes[axis]));
+    bool minus = liquid(indexOf(cell - axes[axis]));
+    neighbors += int(plus) + int(minus);
+    float coord = fract(pos[axis]);
+    outer = outer || (!plus && coord > 0.33) || (!minus && coord < 0.67);
   }
   int occupancy = cells[indexOf(cell)].weights.w;
-  bool exposed = neighbors < 6 || occupancy < 3;
-  bool spray = neighbors <= 2 && occupancy <= 3;
+  bool exposed = neighbors < 6 || occupancy < samplesPerCell / 3 + 1;
+  bool spray = neighbors <= 2 && occupancy <= samplesPerCell / 3 + 1;
   vec3 incoming = particles[id].velocity.xyz;
   if (spray)
     velocity = incoming - vec3(0, 9.81 * dt / cellMeters, 0);
@@ -74,9 +104,15 @@ void transfer(int id, bool scatter) {
                          max(breaking,
                              spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
-  particles[id].position.w = spray ? 0.115 : (exposed ? 0.57 : 0.0);
+  particles[id].position.w =
+      spray ? 0.115 : (exposed ? (samplesPerCell > 8 ? 0.31 : 0.57) : 0.0);
+  if (samplesPerCell > 8 && pos.y < 2.0)
+    velocity.xz *= mix(0.91, 1.0, fract(pos.y));
+  if (samplesPerCell > 8 && !outer && occupancy > 64)
+    particles[id].position.w = 0;
   pos += velocity * dt;
-  vec3 bounded = clamp(pos, vec3(1.23), vec3(grid.xyz) - 1.23);
+  float margin = samplesPerCell > 8 ? 1.09 : 1.23;
+  vec3 bounded = clamp(pos, vec3(margin), vec3(grid.xyz) - margin);
   bvec3 collision = notEqual(pos, bounded);
   if (exposed && any(collision)) {
     float impact = length(mix(vec3(0), velocity, collision));
@@ -95,7 +131,7 @@ bool wall(ivec3 pos, int axis) {
 }
 float fillAt(ivec3 pos) {
   return min(1.0,
-             0.125 *
+             (1.0 / samplesPerCell) *
                  cells[indexOf(clamp(pos, ivec3(1), grid.xyz - 2))].weights.w);
 }
 void main() {
@@ -112,10 +148,31 @@ void main() {
     cells[id].momentum = ivec4(0);
     cells[id].weights = ivec4(0);
     pressure[id] = vec4(0);
+  } else if (pass == 7) {
+    // Reconstruct face velocities from the momentum of the two adjacent cells.
+    vec3 faces;
+    for (int axis = 0; axis < 3; axis++) {
+      int lower = indexOf(pos - axes[axis]);
+      float mass = cells[id].weights.w + cells[lower].weights.w;
+      faces[axis] = (cells[id].momentum[axis] + cells[lower].momentum[axis]) /
+                    (scale * max(1.0, mass));
+    }
+    cells[id].initial.xyz = faces;
+  } else if (pass == 8) {
+    // Fold the PIC and FLIP terms into one field before interpolating to
+    // particles.
+    vec3 update = cells[id].velocity.xyz - flip * cells[id].initial.xyz;
+    for (int axis = 0; axis < 3; axis++) {
+      int upper = indexOf(pos + axes[axis]);
+      update[axis] +=
+          cells[upper].velocity[axis] - flip * cells[upper].initial[axis];
+    }
+    pressure[id] = liquid(id) ? vec4(update * 0.5, 1) : vec4(0);
   } else if (pass == 2) {
     vec3 initial = vec3(cells[id].momentum.xyz) /
                    max(vec3(cells[id].weights.xyz), vec3(1));
-    cells[id].initial.xyz = initial;
+    if (samplesPerCell == 8)
+      cells[id].initial.xyz = initial;
     vec3 gradient;
     for (int axis = 0; axis < 3; axis++)
       gradient[axis] =
@@ -137,9 +194,10 @@ void main() {
           cells[lower].initial.xyz + cells[upper].initial.xyz - 2 * initial;
     }
     float diffusion = dt / (density * cellMeters * cellMeters);
-    vec3 velocity = initial + vec3(0, -9.81 * dt / cellMeters, 0) +
-                    diffusion * (dynamicViscosity * laplacian +
-                                 tension * curvature * gradient / cellMeters);
+    vec3 velocity =
+        initial + vec3(0, -9.81 * dt / cellMeters, 0) +
+        diffusion * (min(dynamicViscosity, 0.16 / diffusion) * laplacian +
+                     tension * curvature * gradient / cellMeters);
     if (force != 0) {
       mat3 basis = cameraBasis();
       vec3 ray = normalize(
@@ -168,10 +226,13 @@ void main() {
       interior = interior && fillAt(pos + axes[axis]) > 0 &&
                  fillAt(pos - axes[axis]) > 0;
     }
-    int excess = cells[id].weights.w - 8;
+    float excess = 8.0 * cells[id].weights.w / samplesPerCell - 8.0;
     pressure[id].z =
         divergence -
-        0.35 * (max(0, excess) + (interior ? 0.39 * min(0, excess) : 0.0));
+        (samplesPerCell > 8 ? 0.56 : 0.35) *
+            (max(0, excess) +
+             (interior ? (samplesPerCell > 8 ? 0.0 : 0.39) * min(0, excess)
+                       : 0.0));
     pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
     vec3 velocity = cells[id].velocity.xyz;

@@ -16,6 +16,7 @@ layout(push_constant) uniform Settings {
   float density, dynamicViscosity, tension, refractiveIndex;
   vec2 mouse;
   float force, zoom;
+  int samplesPerCell;
 };
 
 mat3 cameraBasis() {

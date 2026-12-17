@@ -15,7 +15,7 @@ using namespace vk;
 constexpr int width = 1280, height = 800;
 constexpr int nx = 60, ny = 40, nz = 30;
 constexpr int damWidth = 40, damHeight = 65, damDepth = 2 * (nz - 2);
-constexpr int count = damWidth * damHeight * damDepth;
+constexpr int baseCount = damWidth * damHeight * damDepth;
 constexpr float cellMeters = 0.08f;
 constexpr int pressureIterations = 10;
 static_assert(nx % 2 == 0);
@@ -27,13 +27,14 @@ struct Material {
 constexpr Material water{998.2f, 0.001002f, 0.0728f, 1.333f};
 constexpr Material silicone{977.f, 97.7f, 0.0215f, 1.403f};
 struct Settings {
-  int grid[4] = {nx, ny, nz, count};
+  int grid[4] = {nx, ny, nz, baseCount};
   int screen[2] = {width, height};
   int pass = 0;
   float angle = 0.46f, spacing = cellMeters, absorption = 1, dt = 1.f / 120,
         elevation = 0.39f;
   Material material = water;
   float mouseX = 0, mouseY = 0, force = 0, zoom = 1;
+  int samplesPerCell = 8;
 };
 struct Particle {
   float position[4], velocity[4];
@@ -78,23 +79,26 @@ UniquePipeline loadPipeline(Device device, PipelineLayout layout,
           {{}, {{}, ShaderStageFlagBits::eCompute, *shader, "main"}, layout})
       .value;
 }
-void reset(Device device, DeviceMemory memory) {
+void reset(Device device, DeviceMemory memory, bool dense) {
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
   std::mt19937 engine(42);
-  std::uniform_real_distribution<float> jitter(-0.02, 0.02);
+  std::uniform_real_distribution<float> jitter(dense ? -0.085 : -0.02,
+                                               dense ? 0.085 : 0.02);
   int index = 0;
-  for (int z = 0; z < damDepth; z++)
-    for (int y = 0; y < damHeight; y++)
-      for (int x = 0; x < damWidth; x++)
-        particles[index++] = {{1.25f + x * .5f + jitter(engine),
-                               1.25f + y * .5f + jitter(engine),
-                               1.25f + z * .5f + jitter(engine), 0.57f},
+  const int across = dense ? 4 : 2, deep = dense ? 5 : 2;
+  for (int z = 0; z < (nz - 2) * deep; z++)
+    for (int y = 0; y < damHeight * across / 2; y++)
+      for (int x = 0; x < damWidth * across / 2; x++)
+        particles[index++] = {{1 + (x + 0.5f) / across + jitter(engine),
+                               1 + (y + 0.5f) / across + jitter(engine),
+                               1 + (z + 0.5f) / deep + jitter(engine),
+                               dense ? 0.31f : 0.57f},
                               {}};
   device.unmapMemory(memory);
 }
 void check(Device device, DeviceMemory memory, DeviceMemory image,
-           DeviceMemory surface, std::string_view mode) {
+           DeviceMemory surface, std::string_view mode, int count) {
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
   const bool isOil = mode == "--oil", settled = mode == "--settle";
@@ -156,7 +160,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (!output || visible < 10000 || bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
   if (settled) {
-    constexpr double restVolume = count / 8.0;
+    constexpr double restVolume = baseCount / 8.0;
     constexpr double expectedHeight = restVolume / ((nx - 2) * (nz - 2));
     if (std::abs(meanX - nx * 0.5) > 1 ||
         std::abs(meanY - (1 + expectedHeight * 0.5)) > 0.35 || rmsSpeed > 0.4 ||
@@ -169,7 +173,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX * cellMeters < 1.2 || meanY * cellMeters > 1.2)
     throw std::runtime_error("Dam break check failed");
 }
-void run(GLFWwindow *window, std::string_view mode) {
+void run(GLFWwindow *window, std::string_view mode, bool dense) {
+  const int count = baseCount * (dense ? 10 : 1);
+  constexpr int stepRate = 120;
+  const int stepsPerFrame = stepRate / 30;
   const bool smoke = mode == "--smoke", profile = mode == "--profile",
              breakdown = mode == "--breakdown";
   std::vector<const char *> extensions = {
@@ -214,6 +221,9 @@ void run(GLFWwindow *window, std::string_view mode) {
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
             << " particles" << std::endl;
   Settings settings;
+  settings.grid[3] = count;
+  settings.samplesPerCell = dense ? 80 : 8;
+  settings.dt = 1.f / stepRate;
   if (mode == "--oil") {
     settings.material = silicone;
     settings.absorption = 3;
@@ -300,7 +310,7 @@ void run(GLFWwindow *window, std::string_view mode) {
   std::vector<UniqueSemaphore> finished;
   for (size_t i = 0; i < images.size(); i++)
     finished.push_back(device->createSemaphoreUnique({}));
-  reset(*device, *buffers[0].memory);
+  reset(*device, *buffers[0].memory, dense);
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
@@ -316,9 +326,9 @@ void run(GLFWwindow *window, std::string_view mode) {
   int titleFrames = 0;
   const int frameLimit = profile ? 180 : mode == "--settle" ? 300 : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
-                      (!profile || steps < frameLimit * 4) &&
-                      (!replay || steps < 1200)
-                : steps < frameLimit * 4) {
+                      (!profile || steps < frameLimit * stepsPerFrame) &&
+                      (!replay || steps < 10 * stepRate)
+                : steps < frameLimit * stepsPerFrame) {
     auto frameStart = std::chrono::steady_clock::now();
     if (window) {
       if (paused && !timed)
@@ -353,7 +363,7 @@ void run(GLFWwindow *window, std::string_view mode) {
       spaceHeld = spaceDown;
       if (glfwGetKey(window, GLFW_KEY_R)) {
         queue.waitIdle();
-        reset(*device, *buffers[0].memory);
+        reset(*device, *buffers[0].memory, dense);
       }
       settings.angle += 1.4f * cameraStep *
                         (glfwGetKey(window, GLFW_KEY_RIGHT) -
@@ -442,12 +452,15 @@ void run(GLFWwindow *window, std::string_view mode) {
                      accumulated +
                          std::chrono::duration<double>(now - previous).count());
     previous = now;
-    int stepCount = !timed && !smoke ? int(accumulated / settings.dt) : 4;
+    int stepCount =
+        !timed && !smoke ? int(accumulated / settings.dt) : stepsPerFrame;
     if (!timed && !smoke)
       accumulated -= stepCount * settings.dt;
     for (int substep = 0; substep < stepCount; substep++) {
       dispatch(0, cellCount);
       dispatch(1, count);
+      if (dense)
+        dispatch(7, cellCount);
       dispatch(2, cellCount);
       dispatch(4, cellCount);
       dispatch(3, cellCount);
@@ -458,6 +471,8 @@ void run(GLFWwindow *window, std::string_view mode) {
       }
       cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
       dispatch(5, cellCount);
+      if (dense)
+        dispatch(8, cellCount);
       dispatch(6, count);
       steps++;
     }
@@ -538,14 +553,21 @@ void run(GLFWwindow *window, std::string_view mode) {
   }
   if (!window) {
     check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
-          mode);
+          mode, count);
   }
 }
 int main(int argc, char **argv) try {
-  std::string_view mode = argc > 1 ? argv[1] : "";
+  bool dense = false;
+  std::string_view mode;
+  for (int i = 1; i < argc; i++) {
+    if (std::string_view(argv[i]) == "--dense")
+      dense = true;
+    else
+      mode = argv[i];
+  }
   if (mode == "--benchmark" || mode == "--breakdown" || mode == "--oil" ||
       mode == "--settle") {
-    run(nullptr, mode);
+    run(nullptr, mode, dense);
     return 0;
   }
   if (!glfwInit())
@@ -559,7 +581,7 @@ int main(int argc, char **argv) try {
       nullptr, nullptr);
   if (!window)
     throw std::runtime_error("Window creation failed");
-  run(window, mode);
+  run(window, mode, dense);
   glfwDestroyWindow(window);
   glfwTerminate();
 } catch (const std::exception &error) {
