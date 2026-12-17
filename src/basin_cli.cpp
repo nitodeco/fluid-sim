@@ -18,6 +18,7 @@ int main(int argc, char **argv) try {
   int years = 3000;
   unsigned seed = 17;
   double supply = 1, discharge = 1150, roughness = .031;
+  basin::Climate climate;
   bool mobile = true;
   std::string raster;
   for (int i = 1; i < argc; i++) {
@@ -25,7 +26,8 @@ int main(int argc, char **argv) try {
     if (flag == "--help") {
       std::cout
           << "basin [--years 3000] [--seed 17] [--fixed-banks] [--supply 1] "
-             "[--discharge 1150] [--manning 0.031] [--map final.csv]\n";
+             "[--discharge 1150] [--manning 0.031] [--rain mm/year] [--current "
+             "m/s] [--tide amplitude_m] [--map final.csv]\n";
       return 0;
     }
     if (flag == "--fixed-banks") {
@@ -44,6 +46,12 @@ int main(int argc, char **argv) try {
       roughness = numeric<double>(argv[i]);
     else if (flag == "--supply")
       supply = numeric<double>(argv[i]);
+    else if (flag == "--rain")
+      climate.rainMmYear = numeric<double>(argv[i]);
+    else if (flag == "--current")
+      climate.currentMS = numeric<double>(argv[i]);
+    else if (flag == "--tide")
+      climate.tideM = numeric<double>(argv[i]);
     else if (flag == "--map")
       raster = argv[i];
     else
@@ -51,12 +59,13 @@ int main(int argc, char **argv) try {
   }
   if (years < 1 || years > 10000)
     throw std::invalid_argument("Expected 1 to 10000 years");
-  basin::Basin model(seed, discharge, roughness);
+  basin::Basin model(seed, discharge, roughness, climate);
   std::cout << std::setprecision(12)
             << "year,sinuosity,cumulative_mean_bank_motion_m,new_land_km2,"
                "front_km,external_bulk_m3,export_bulk_m3,balance_error_m3,"
                "reference_normal_depth_m,mean_speed_m_s,net_incision_bulk_m3,"
-               "upstream_storage_bulk_m3,cutoffs\n";
+               "upstream_storage_bulk_m3,cutoffs,flow_m3_s,runoff_m3,signed_"
+               "coastal_transport_m3\n";
   for (int i = 1; i <= years * basin::stepsPerYear; i++) {
     model.advance(supply, mobile);
     if (i != 1 && i % (50 * basin::stepsPerYear) &&
@@ -67,9 +76,10 @@ int main(int argc, char **argv) try {
               << s.landKm2 << ',' << s.frontKm << ',' << s.sedimentM3 << ','
               << s.exportM3 << ',' << s.errorM3 << ',' << s.depth << ','
               << s.velocity << ',' << s.incisionM3 << ',' << s.upstreamStorageM3
-              << ',' << s.cutoffs << std::endl;
+              << ',' << s.cutoffs << ',' << s.flowM3S << ',' << s.runoffM3
+              << ',' << s.coastalTransportM3 << std::endl;
     if (!(std::abs(s.errorM3) < .01 && s.sinuosity >= .9999 && s.depth > 0 &&
-          std::abs(s.velocity * s.depth * 200 - discharge) < 1e-6))
+          std::abs(s.velocity * s.depth * 200 - s.flowM3S) < 1e-6))
       throw std::runtime_error("Invalid hydraulic or sediment balance");
   }
   if (!raster.empty()) {

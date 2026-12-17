@@ -50,6 +50,33 @@ int main() try {
               blocked.migration == 0 && blocked.landKm2 == 0 &&
               std::abs(blocked.errorM3) < 1e-6,
           "Supply bypassed entrainment threshold");
+  {
+    basin::Basin control, east(17, 1150, .031, {950, .75, .8}),
+        west(17, 1150, .031, {950, -.75, .8}), tide(17, 1150, .031, {0, 0, .8});
+    double peak = 0, trough = 1e6;
+    for (int k = 0; k < basin::stepsPerYear; k++) {
+      east.advance();
+      west.advance();
+      tide.advance();
+      auto flow = east.stats().flowM3S;
+      peak = std::max(peak, flow);
+      trough = std::min(trough, flow);
+      control.advance();
+    }
+    double difference = 0;
+    for (int i = basin::coast * basin::width; i < basin::count; i++)
+      difference += std::abs(tide.map()[i].change - control.map()[i].change) *
+                    basin::area;
+    require(difference > 1 && std::abs(tide.stats().errorM3) < 1e-5,
+            "Tidal redistribution");
+    auto e = east.stats(), w = west.stats();
+    require(std::abs(e.runoffM3 - 332500000) < 1e-5 && peak > trough &&
+                trough > 1150,
+            "Seasonal runoff budget");
+    require(e.coastalTransportM3 > 0 && w.coastalTransportM3 < 0 &&
+                std::abs(e.errorM3) < 1e-5 && std::abs(w.errorM3) < 1e-5,
+            "Alongshore transport");
+  }
   basin::Basin pulse;
   pulse.advance(10);
   auto loaded = pulse.stats();

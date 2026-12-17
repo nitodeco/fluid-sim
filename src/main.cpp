@@ -359,7 +359,7 @@ void checkBay(Device device, DeviceMemory water, DeviceMemory bed,
 }
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate, const cryo::Case &transferCase, int startYears,
-          unsigned terrainSeed) {
+          unsigned terrainSeed, basin::Climate climate) {
   const bool meander = scene == Scene::Meander;
   const bool record = mode == "--timelapse";
   const bool stream = scene == Scene::Creek || meander;
@@ -415,7 +415,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           : samples >= 800 ? 33554432
                                            : 4194304;
   if (meander) {
-    river.emplace(terrainSeed);
+    river.emplace(terrainSeed, 1150, .031, climate);
     for (int i = 0; i < basin::stepsPerYear * startYears; i++)
       river->advance();
     settings.grid[0] = basin::width;
@@ -799,7 +799,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         settings.targetX = meander ? 9600 : 0;
         settings.targetZ = meander ? 37000 : 0;
         if (meander)
-          river.emplace(terrainSeed);
+          river.emplace(terrainSeed, 1150, .031, climate);
         parity = 0;
         if (!bay && !refuel)
           reset(*device, *buffers[0].memory, *buffers[1].memory, dense,
@@ -1409,6 +1409,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
 int main(int argc, char **argv) try {
   int samples = 0, startYears = 0;
   unsigned terrainSeed = 17;
+  basin::Climate climate;
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
@@ -1418,7 +1419,8 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --river | --dam | --bay] [--gate 0..100]\n"
-             "  M --meander [--years N] [--seed N]  50 km alluvial river\n"
+             "  M --meander [--years N] [--seed N]  50 km alluvial river\n  "
+             "--rain mm/year --current m/s --tide amplitude_m\n"
              "  --meander --timelapse writes 600 raw 1280x800 BGRA frames to "
              "stdout\n"
              "  F12 --creek    Alpine creek with mobile sediment\n"
@@ -1436,7 +1438,17 @@ int main(int argc, char **argv) try {
              "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
-    if (arg == "--years" || arg == "--seed") {
+    if (arg == "--rain" || arg == "--current" || arg == "--tide") {
+      if (++i >= argc)
+        throw std::runtime_error("Missing forcing value");
+      double value = cryo::number(argv[i]);
+      if (arg == "--rain")
+        climate.rainMmYear = value;
+      else if (arg == "--current")
+        climate.currentMS = value;
+      else
+        climate.tideM = value;
+    } else if (arg == "--years" || arg == "--seed") {
       if (++i >= argc)
         throw std::runtime_error("Expected integer");
       double value = cryo::number(argv[i]);
@@ -1503,7 +1515,8 @@ int main(int argc, char **argv) try {
     if (scene != Scene::Meander || startYears)
       throw std::runtime_error("Use --meander --timelapse without --years");
     std::cout.rdbuf(std::cerr.rdbuf());
-    run(nullptr, mode, samples, scene, gate, transferCase, 0, terrainSeed);
+    run(nullptr, mode, samples, scene, gate, transferCase, 0, terrainSeed,
+        climate);
     return std::fflush(stdout) == 0 ? 0 : 1;
   }
   if (mode == "--gate-cycle")
@@ -1515,7 +1528,7 @@ int main(int argc, char **argv) try {
       mode == "--breakdown" || mode == "--gpu-profile" || mode == "--oil" ||
       mode == "--settle") {
     run(nullptr, mode, samples, scene, gate, transferCase, startYears,
-        terrainSeed);
+        terrainSeed, climate);
     return 0;
   }
   if (!glfwInit())
@@ -1531,7 +1544,7 @@ int main(int argc, char **argv) try {
     throw std::runtime_error("Window creation failed");
   while (true) {
     Scene selected = run(window, mode, samples, scene, gate, transferCase,
-                         startYears, terrainSeed);
+                         startYears, terrainSeed, climate);
     if (selected == scene)
       break;
     scene = selected;

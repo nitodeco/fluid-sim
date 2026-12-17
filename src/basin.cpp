@@ -39,13 +39,20 @@ double Basin::random() {
   state ^= state << 5;
   return double(state) / 4294967296.;
 }
-Basin::Basin(uint32_t seed, double dischargeM3S, double manning)
+Basin::Basin(uint32_t seed, double dischargeM3S, double manning,
+             Climate forcing)
     : initial(count), bed(count), deposit(count), visits(count), scar(count),
-      diffusion(count), capacity(count), friction(count), crossings(count),
-      field(count), state(seed), discharge(dischargeM3S), roughness(manning) {
+      diffusion(count), capacity(count), friction(count), climate(forcing),
+      baseFlow(dischargeM3S), crossings(count), field(count), state(seed),
+      discharge(dischargeM3S), roughness(manning) {
   if (!(discharge >= 100 && discharge <= 5000 && roughness >= .015 &&
         roughness <= .08))
     throw std::invalid_argument("Invalid discharge or Manning coefficient");
+  if (!(climate.rainMmYear >= 0 && climate.rainMmYear <= 5000 &&
+        std::abs(climate.currentMS) <= 2 && climate.tideM >= 0 &&
+        climate.tideM <= 4))
+    throw std::invalid_argument("Expected rain 0..5000 mm/year, current -2..2 "
+                                "m/s, tide amplitude 0..4 m");
   if (!seed)
     throw std::invalid_argument("Terrain seed must be nonzero");
   // Isotropic roughness on a planar slope. No channel or coastline mask.
@@ -168,58 +175,74 @@ static double bedload(double shields, double span) {
 void Basin::transport(double bulk, bool reverseExchange) {
   const double weightNew = -std::expm1(std::log(.92) * yearStep / .5);
   const double persistence = std::pow(.64, spacing / 50.);
-  const double axialAdjustment = -std::expm1(std::log(.84) * spacing / 50.);
-  const double diagonalAdjustment =
-      -std::expm1(std::log(.84) * spacing * std::sqrt(2.) / 50.);
   std::fill(crossings.begin() + coast * width, crossings.end(), 0);
-  constexpr int dx[] = {0, 1, 1, 1, 0, -1, -1, -1};
-  constexpr int dz[] = {1, 1, 0, -1, -1, -1, 0, 1};
-  // Every parcel sees the same bed, stage and antecedent flow.
-  for (auto &path : paths) {
+  constexpr double tau = 6.283185307179586;
+  auto seaLevel = [&](int n) {
+    return climate.tideM * std::sin(tau * (n + .5) / parcels);
+  };
+  // Integrate streamline segments through cell faces. A segment's residence
+  // length controls its share of the sediment adaptation distance.
+  for (int n = 0; n < parcels; n++) {
+    auto &path = paths[n];
     path.clear();
-    int x = int((course.back().x + (random() - .5) * channelWidth) / spacing),
-        z = coast, side = 0;
-    Point heading = Point{random() - .5, 1.};
+    double sea = seaLevel(n);
+    double x = (course.back().x + (random() - .5) * channelWidth) / spacing;
+    double z = coast;
+    Point direction = course.back() - course[course.size() - 2];
+    direction = direction * (1. / norm(direction));
     while (true) {
-      int index = z * width + x;
-      path.push_back(index);
-      crossings[index]++;
-      double depth = std::max(0., -bed[index]);
-      if (z >= rows - 1 || x <= 0 || x >= width - 1)
+      int col = int(x), row = int(z);
+      if (col <= 0 || col >= width - 1 || row >= rows - 1)
         break;
-      int best = 0;
-      double score = 0;
-      for (int d = 0; d < 8; d++) {
-        if (dz[d] < 0 || (dz[d] == 0 && dx[d] * side < 0))
-          continue;
-        Point v{double(dx[d]), double(dz[d])};
-        int dest = index + width * dz[d] + dx[d];
-        double momentum = dot(v, heading) / norm(v);
-        double elevation = bed[dest];
-        // Include the previous step's free surface so a busy distributary
-        // raises head and can spill into an adjacent low channel.
-        double head = (std::max(0., elevation + field[dest].depth) -
-                       std::max(0., bed[index] + field[index].depth)) /
-                      norm(v);
-        double confinement = std::max(0., 1. - depth);
-
-        double weight =
-            std::exp(std::clamp((1.7 + 1.35 * confinement) * momentum -
-                                    3.8 * head * refinement + .06 * dz[d] +
-                                    .38 * confinement *
-                                        std::min(1., visits[dest] / .1),
-                                -10., 10.)) /
-            norm(v);
-        score += weight;
-        if (random() * score < weight)
-          best = d;
-      }
-      x += dx[best];
-      z += dz[best];
-      side = dz[best] ? 0 : dx[best];
-      heading = heading * persistence +
-                Point{double(dx[best]), double(dz[best])} *
-                    ((1. - persistence) / (best % 2 ? std::sqrt(2.) : 1.));
+      int i = row * width + col;
+      auto stage = [&](int j) {
+        return std::max(sea, bed[j] + double(field[j].depth));
+      };
+      double h = std::max(.05, stage(i) - bed[i]);
+      double jet = std::max(0., visits[i] * discharge / (spacing * h));
+      double speed = std::max(.15, jet);
+      double current =
+          climate.currentMS * std::clamp((sea - bed[i]) / .75, 0., 1.);
+      // Pressure acceleration over one cell transit, drag-limited to the
+      // gravity wave speed. The ambient current acts only in marine water.
+      double c = std::sqrt(9.81 * h);
+      double lateral =
+          std::clamp(4.905 * (stage(i - 1) - stage(i + 1)) / speed, -c, c);
+      double forward =
+          std::clamp(9.81 * (stage(i) - stage(i + width)) / speed, -c, c);
+      double noise = (random() + random() + random() - 1.5) *
+                     std::sqrt(double(refinement));
+      Point target{current + lateral + noise * speed,
+                   std::max(.1, speed + forward)};
+      target = target * (1. / norm(target));
+      direction = direction * persistence + target * (1. - persistence);
+      direction.z = std::max(.08, direction.z);
+      direction = direction * (1. / norm(direction));
+      double endX = x + direction.x, endZ = z + direction.z;
+      // A unit step crosses at most one face per axis.
+      double tx = direction.x > 0   ? (col + 1 - x) / direction.x
+                  : direction.x < 0 ? (col - x) / direction.x
+                                    : 2.;
+      double tz = (row + 1 - z) / direction.z;
+      auto append = [&](int cell, double distance) {
+        if (distance <= 0)
+          return;
+        if (!path.empty() && path.back().index == cell)
+          path.back().distance += distance * spacing;
+        else {
+          path.push_back({cell, distance * spacing});
+          crossings[cell]++;
+        }
+      };
+      append(i, std::min({1., tx, tz}));
+      int side = direction.x > 0 ? 1 : -1;
+      if (tx < tz)
+        append(i + side, std::min(tz, 1.) - tx);
+      else
+        append(i + width, std::min(tx, 1.) - tz);
+      append(i + width + side, 1. - std::max(tx, tz));
+      x = endX;
+      z = endZ;
     }
   }
   // Estimate capacity once per cell from time-averaged unit discharge.
@@ -241,20 +264,12 @@ void Basin::transport(double bulk, bool reverseExchange) {
     double remaining = bulk / parcels;
     // Bound accommodation by inlet flood head less integrated Manning losses.
     // Once head is exhausted only submerged accommodation is available.
-    double stage = depth;
-    int previous = -1;
-    for (int i : paths[reverseExchange ? parcels - 1 - n : n]) {
-      double distance =
-          spacing * (previous >= 0 && std::abs(previous - i) > 1 &&
-                             std::abs(previous - i) != width
-                         ? std::sqrt(2.)
-                         : 1.);
-      if (previous >= 0)
-        stage = std::max(0., stage - .5 * (friction[previous] + friction[i]) *
-                                         distance);
-      previous = i;
-      double adjustment =
-          distance > spacing ? diagonalAdjustment : axialAdjustment;
+    int parcel = reverseExchange ? parcels - 1 - n : n;
+    double sea = seaLevel(parcel);
+    double stage = std::max(depth, sea);
+    for (auto [i, distance] : paths[parcel]) {
+      stage = std::max(sea, stage - friction[i] * distance);
+      double adjustment = -std::expm1(std::log(.84) * distance / 50.);
       double room = std::max(0., stage - bed[i]);
       double amount = std::clamp((remaining - capacity[i]) * adjustment,
                                  -deposit[i] * area / crossings[i],
@@ -268,6 +283,42 @@ void Basin::transport(double bulk, bool reverseExchange) {
     deposit[i] = std::max(0., deposit[i] + diffusion[i]);
     diffusion[i] = 0;
     bed[i] = initial[i] + deposit[i];
+  }
+  // Conservative alongshore bedload integrated over eight tidal phases.
+  // Limit each donor by available mobile sediment and each receiver by
+  // accommodation, including only phases when the connecting face is wet.
+  if (climate.currentMS != 0) {
+    int side = climate.currentMS > 0 ? 1 : -1;
+    constexpr int phases = 8;
+    for (int i = coast * width; i < count; i++) {
+      if (deposit[i] <= 0)
+        continue;
+      int j = i + side;
+      bool edge = i / width != j / width;
+      double sill = edge ? bed[i] : std::max(bed[i], bed[j]);
+      double volume = 0;
+      for (int k = 0; k < phases; k++) {
+        double h = climate.tideM * std::sin(tau * (k + .5) / phases) - sill;
+        if (h <= 0)
+          continue;
+        double u = climate.currentMS * std::min(1., h / .75);
+        double theta = skinFraction * roughness * roughness * u * u /
+                       (std::cbrt(h) * relativeDensity * sandSize);
+        volume += std::min(h * area, bedload(theta, spacing) / .09) / phases;
+      }
+      double moved = std::min(deposit[i] * area, volume);
+      diffusion[i] -= moved / area;
+      littoral += side * moved;
+      if (edge)
+        loss += moved;
+      else
+        diffusion[j] += moved / area;
+    }
+    for (int i = coast * width; i < count; i++) {
+      deposit[i] = std::max(0., deposit[i] + diffusion[i]);
+      bed[i] = initial[i] + deposit[i];
+      diffusion[i] = 0;
+    }
   }
   // Pairwise downslope transport of the mobile layer. Closed lateral edges.
   constexpr double diffusivity = 50.;
@@ -331,6 +382,17 @@ void Basin::advance(double supply, bool mobile, bool reverseExchange) {
     throw std::invalid_argument("Invalid supply");
   if (course.empty())
     route();
+  // Integrate a seasonal climatology over the step. The incremental upstream
+  // catchment drains during the same competent-flow period as the base flood.
+  constexpr double catchmentM2 = 1.e9, runoffRatio = .35,
+                   tau = 6.283185307179586;
+  double season =
+      yearStep +
+      .7 * (std::sin(tau * (years + yearStep)) - std::sin(tau * years)) / tau;
+  double rainVolume =
+      climate.rainMmYear * .001 * catchmentM2 * runoffRatio * season;
+  runoff += rainVolume;
+  discharge = baseFlow + rainVolume / activeSeconds;
   years += yearStep;
   if (mobile && transportLimit > 0 &&
       std::any_of(scar.begin(), scar.begin() + coast * width,
@@ -432,6 +494,9 @@ Stats Basin::stats() const {
           velocity,
           eroded,
           stored,
-          cutoffs};
+          cutoffs,
+          discharge,
+          runoff,
+          littoral};
 }
 } // namespace basin

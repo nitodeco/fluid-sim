@@ -19,6 +19,13 @@ constexpr int width = 384 * refinement, coast = 1000 * refinement,
 constexpr double spacing = 50. / refinement, yearStep = 1. / stepsPerYear,
                  area = spacing * spacing, porosity = .38;
 constexpr int count = width * rows;
+struct Climate {
+  double rainMmYear = 0, currentMS = 0, tideM = 0;
+};
+struct Crossing {
+  int index;
+  double distance;
+};
 struct Sample {
   float elevation, depth, change, discharge;
 };
@@ -29,11 +36,14 @@ struct Stats {
   double year, sinuosity, migration, landKm2, frontKm, sedimentM3, exportM3,
       errorM3, depth, velocity, incisionM3, upstreamStorageM3;
   int cutoffs;
+  double flowM3S, runoffM3, coastalTransportM3;
 };
 class Basin {
   std::vector<double> initial, bed, deposit, visits, scar, diffusion, capacity,
       friction;
-  std::array<std::vector<int>, parcels> paths;
+  std::array<std::vector<Crossing>, parcels> paths;
+  Climate climate;
+  double baseFlow, runoff = 0, littoral = 0;
   std::vector<int> crossings;
   std::vector<Point> course;
   std::vector<Sample> field;
@@ -50,7 +60,7 @@ class Basin {
 
 public:
   explicit Basin(uint32_t seed = 17, double dischargeM3S = 1150,
-                 double manning = .031);
+                 double manning = .031, Climate forcing = {});
   void advance(double supply = 1., bool mobile = true,
                bool reverseExchange = false);
   double year() const { return years; }
