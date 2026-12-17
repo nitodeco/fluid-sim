@@ -40,6 +40,7 @@ struct Settings {
   Scene scene = Scene::Tank;
   float gateOpen = 0;
   int terrainStride = 1;
+  bool packed() const { return samplesPerCell > 80; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
 struct GridCell {
@@ -96,7 +97,7 @@ void reset(Device device, DeviceMemory memory, DeviceMemory gridMemory,
       static_cast<GridCell *>(device.mapMemory(gridMemory, 0, VK_WHOLE_SIZE));
   std::fill_n(cells, settings.cells(), GridCell{});
   device.unmapMemory(gridMemory);
-  if (settings.scene != Scene::Tank)
+  if (settings.scene != Scene::Tank || settings.packed())
     return;
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
@@ -139,6 +140,29 @@ void checkPressure(Device device, DeviceMemory memory, int cellCount) {
   if (!std::isfinite(rms) || rms > maxResidualPerSecond)
     throw std::runtime_error("Invalid pressure residual");
 }
+struct PackedParticle {
+  uint32_t xy, yz;
+  int16_t velocity[4];
+};
+static_assert(sizeof(PackedParticle) == 16);
+
+Particle readParticle(const void *memory, int index, bool packed) {
+  if (!packed)
+    return static_cast<const Particle *>(memory)[index];
+  const auto &p = static_cast<const PackedParticle *>(memory)[index];
+  auto type = p.yz >> 28;
+  if (type > 2)
+    throw std::runtime_error("Invalid surface flag");
+  return {{float(p.xy & 0xfffff) / 8192,
+           float((p.xy >> 20) | ((p.yz & 255) << 12)) / 8192,
+           float((p.yz >> 8) & 0xfffff) / 8192,
+           type == 0   ? 0.f
+           : type == 1 ? 0.0025f / cellMeters
+                       : 0.31f},
+          {p.velocity[0] * (128.f / 32767), p.velocity[1] * (128.f / 32767),
+           p.velocity[2] * (128.f / 32767), p.velocity[3] / 32767.f}};
+}
+
 void check(Device device, DeviceMemory memory, DeviceMemory image,
            DeviceMemory surface, std::string_view mode,
            const Settings &settings) {
@@ -152,7 +176,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
-    auto &p = particles[i];
+    auto p = readParticle(particles, i, settings.packed());
     for (int axis = 0; axis < 3; axis++) {
       if (!(p.position[axis] >= 1 &&
             p.position[axis] <= settings.grid[axis] - 1 &&
@@ -195,7 +219,10 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     bright += green > 160;
     dark += green < 100;
   }
-  const std::string prefix = settings.samplesPerCell == 8 ? "light-" : "";
+  const std::string prefix =
+      settings.packed() ? std::to_string(settings.samplesPerCell / 80) + "x-"
+      : settings.samplesPerCell == 8 ? "light-"
+                                     : "";
   std::ofstream output(prefix + (settings.scene == Scene::River ? "river.ppm"
                                  : settings.scene == Scene::Dam ? "dam.ppm"
                                  : settled                      ? "settled.ppm"
@@ -213,7 +240,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     throw std::runtime_error("Missing surface image");
   if (2 * maxSprayRadius * cellMeters > 0.00501f)
     throw std::runtime_error("Oversized spray");
-  if (settings.scene != Scene::Tank)
+  if (settings.scene != Scene::Tank || mode == "--sample")
     return;
   if (settled) {
     constexpr double restVolume = baseCount / 8.0;
@@ -229,9 +256,11 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX * cellMeters < 1.2 || meanY * cellMeters > 1.2)
     throw std::runtime_error("Dam break check failed");
 }
-Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
+Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate) {
   Settings settings;
+  const bool dense = samples > 8;
+  settings.samplesPerCell = samples;
   settings.scene = scene;
   settings.gateOpen = gate;
   const bool valley = scene != Scene::Tank;
@@ -245,9 +274,9 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
   const int cellCount = settings.cells();
   const int count =
       (valley ? (scene == Scene::Dam ? 7040 : 6264) * 8 : baseCount) *
-      (dense ? 10 : 1);
+      (samples / 8);
   Scene nextScene = scene;
-  bool initialize = valley;
+  bool initialize = valley || settings.packed();
   Settings cachedView;
   constexpr int stepRate = 120;
   const int stepsPerFrame = stepRate / 30;
@@ -295,7 +324,7 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
   std::cout << gpu.getProperties().deviceName.data() << " | " << count
             << " particles" << std::endl;
   settings.grid[3] = count;
-  settings.samplesPerCell = dense ? 80 : 8;
+
   settings.dt = 1.f / stepRate;
   if (mode == "--oil") {
     settings.material = silicone;
@@ -338,8 +367,15 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
     images = device->getSwapchainImagesKHR(*swapchain);
   }
   int pixelCount = settings.screen[0] * settings.screen[1];
+  size_t particleBytes =
+      count * (settings.packed() ? sizeof(PackedParticle) : sizeof(Particle));
+  const auto limits = gpu.getProperties().limits;
+  if (particleBytes > limits.maxStorageBufferRange ||
+      unsigned(count + 127) / 128 > limits.maxComputeWorkGroupCount[0])
+    throw std::runtime_error(
+        "Density exceeds GPU limits. Select a smaller preset.");
   std::array buffers = {
-      allocate(*device, gpu, count * sizeof(Particle)),
+      allocate(*device, gpu, particleBytes),
       allocate(*device, gpu, cellCount * sizeof(GridCell)),
       allocate(*device, gpu, pixelCount * 24),
       allocate(*device, gpu, pixelCount * 4),
@@ -371,9 +407,13 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
     device->updateDescriptorSets(
         WriteDescriptorSet(set, i, 0, 1, type, nullptr, &info), {});
   }
-  auto simulation = loadPipeline(*device, *pipelineLayout, "/simulation.spv");
+  auto simulation = loadPipeline(*device, *pipelineLayout,
+                                 settings.packed() ? "/simulation-packed.spv"
+                                                   : "/simulation.spv");
   auto pressure = loadPipeline(*device, *pipelineLayout, "/pressure.spv");
-  auto rendering = loadPipeline(*device, *pipelineLayout, "/surface.spv");
+  auto rendering =
+      loadPipeline(*device, *pipelineLayout,
+                   settings.packed() ? "/surface-packed.spv" : "/surface.spv");
   auto commands = device->createCommandPoolUnique(
       {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
   constexpr uint32_t slots = 2;
@@ -404,7 +444,8 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
   auto titleStart = start;
   int titleFrames = 0;
   const bool gateCycle = mode == "--gate-cycle";
-  const int frameLimit = profile              ? 180
+  const int frameLimit = mode == "--sample"   ? 3
+                         : profile            ? 180
                          : mode == "--settle" ? 300
                          : gateCycle          ? 120
                                               : 30;
@@ -466,7 +507,7 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       spaceHeld = spaceDown;
       if (glfwGetKey(window, GLFW_KEY_R)) {
         queue.waitIdle();
-        initialize = valley;
+        initialize = valley || settings.packed();
         settings.gateOpen = gate;
         steps = 0;
         reset(*device, *buffers[0].memory, *buffers[1].memory, dense, settings);
@@ -571,8 +612,11 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
     previous = now;
     int stepCount =
         !timed && !smoke ? int(accumulated / settings.dt) : stepsPerFrame;
-    if (!timed && !smoke)
+    if (!timed && !smoke) {
+      if (settings.packed())
+        stepCount = std::min(stepCount, stepsPerFrame);
       accumulated -= stepCount * settings.dt;
+    }
     if (gateCycle)
       settings.gateOpen = steps < stepRate || steps >= 3 * stepRate ? 0.f
                           : steps < 2 * stepRate                    ? 0.25f
@@ -661,10 +705,10 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       queue.waitIdle();
       auto particles = static_cast<const Particle *>(
           device->mapMemory(*buffers[0].memory, 0, VK_WHOLE_SIZE));
-      auto pinned = std::count_if(particles, particles + count,
-                                  [](const Particle &particle) {
-                                    return particle.position[1] > ny - 1.11f;
-                                  });
+      int pinned = 0;
+      for (int i = 0; i < count; i++)
+        pinned += readParticle(particles, i, settings.packed()).position[1] >
+                  ny - 1.11f;
       device->unmapMemory(*buffers[0].memory);
       std::cout << "Ceiling contact after rebound " << pinned << "\n";
       if (pinned > count / 1000)
@@ -712,7 +756,8 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
           (scene == Scene::River &&
            (!exited || (mode == "--settle" && exited < uint32_t(count)))) ||
           (scene == Scene::Dam && !gateCycle &&
-           ((gate == 0 && (crossed || exited)) || (gate >= 0.1f && !crossed))))
+           ((gate == 0 && (crossed || exited)) ||
+            (mode != "--sample" && gate >= 0.1f && !crossed))))
         throw std::runtime_error("Invalid valley flow");
     }
     checkPressure(*device, *buffers[1].memory, cellCount);
@@ -722,7 +767,7 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
   return nextScene;
 }
 int main(int argc, char **argv) try {
-  bool dense = true;
+  int samples = 80;
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
@@ -743,17 +788,23 @@ int main(int argc, char **argv) try {
       if (used != value.size() || !(gate >= 0 && gate <= 1))
         throw std::runtime_error("Expected gate opening from 0 to 100");
     } else if (arg == "--light")
-      dense = false;
+      samples = 8;
     else if (std::string_view(argv[i]) == "--dense")
-      dense = true;
+      samples = 80;
+    else if (arg == "--fine")
+      samples = 160;
+    else if (arg == "--high")
+      samples = 800;
+    else if (arg == "--ultra")
+      samples = 8000;
     else
       mode = argv[i];
   }
   if (mode == "--gate-cycle")
     scene = Scene::Dam;
-  if (mode == "--gate-cycle" || mode == "--benchmark" ||
+  if (mode == "--sample" || mode == "--gate-cycle" || mode == "--benchmark" ||
       mode == "--breakdown" || mode == "--oil" || mode == "--settle") {
-    run(nullptr, mode, dense, scene, gate);
+    run(nullptr, mode, samples, scene, gate);
     return 0;
   }
   if (!glfwInit())
@@ -768,7 +819,7 @@ int main(int argc, char **argv) try {
   if (!window)
     throw std::runtime_error("Window creation failed");
   while (true) {
-    Scene selected = run(window, mode, dense, scene, gate);
+    Scene selected = run(window, mode, samples, scene, gate);
     if (selected == scene)
       break;
     scene = selected;

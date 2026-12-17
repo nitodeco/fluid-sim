@@ -187,7 +187,7 @@ void main() {
       visibleCount = 0;
     barrier();
     if (id < grid.w) {
-      vec4 particle = particles[id].position;
+      vec4 particle = readParticle(id).position;
       ivec3 cell = ivec3(particle.xyz);
       atomicAdd(occupancy[cell.x + grid.x * (cell.y + grid.y * cell.z)], 1);
       if (particle.w > 0.3)
@@ -202,17 +202,20 @@ void main() {
     if (lane >= visibleCount)
       return;
     id = int(visibleIds[lane]);
-    vec3 rel = particles[id].position.xyz - eye;
+    Particle visible = readParticle(id);
+    vec3 rel = visible.position.xyz - eye;
     float z = -dot(rel, back);
     vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
-    float worldRadius = particles[id].position.w;
-    float froth = particles[id].velocity.w;
+    float worldRadius = visible.position.w;
+    float froth = visible.velocity.w;
     if (worldRadius < 0.3) {
       sprayDrop(point, z,
                 worldRadius * mix(0.4, 1.0, randomUnit(uint(id))) * focal / z);
       return;
     }
-    if (froth > 0.32 && (id & 7) == 0) {
+    if (samplesPerCell > 80)
+      worldRadius *= pow(80.0 / samplesPerCell, 1.0 / 3.0);
+    if (froth > 0.32 && id % max(8, samplesPerCell / 10) == 0) {
       float seed = randomUnit(uint(id));
       float age =
           0.24 * fract(simulationSeconds / 0.24 + randomUnit(uint(id) + 2u));

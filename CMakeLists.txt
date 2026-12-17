@@ -8,12 +8,17 @@ target_compile_features(fluid PRIVATE cxx_std_23)
 target_link_libraries(fluid PRIVATE Vulkan::Vulkan glfw)
 target_compile_options(fluid PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(fluid PRIVATE SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-foreach(shader simulation surface pressure)
+foreach(shader simulation surface pressure simulation-packed surface-packed)
+  string(REPLACE "-packed" "" source "${shader}")
+  set(defines)
+  if(shader MATCHES "-packed$")
+    set(defines -DPACKED_PARTICLES)
+  endif()
   set(output "${CMAKE_CURRENT_BINARY_DIR}/${shader}.spv")
   add_custom_command(OUTPUT "${output}"
-    COMMAND Vulkan::glslc --target-env=vulkan1.2 -O "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.comp" -o "${output}"
+    COMMAND Vulkan::glslc --target-env=vulkan1.2 -O ${defines} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${output}"
     COMMAND "${SPIRV_VAL}" --target-env vulkan1.2 "${output}"
-    DEPENDS shaders/${shader}.comp shaders/common.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
+    DEPENDS shaders/${source}.comp shaders/common.glsl shaders/caustics.glsl shaders/optics.glsl shaders/deck.glsl shaders/valley.glsl shaders/landscape.glsl VERBATIM)
   target_sources(fluid PRIVATE "${output}")
 endforeach()
 enable_testing()
