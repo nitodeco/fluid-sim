@@ -10,37 +10,31 @@ float noise2(vec2 p) {
 }
 float hillside(vec2 p) {
   float h = bed(p);
-  float bank = smoothstep(3, 14, h - riverFloor(p.x));
-  float ridge = 10 + 7 * noise2(p * 0.063) + 5 * noise2(p * 0.19);
-  float slope = min(h - riverFloor(p.x), ridge);
-  float rough =
-      2.8 * (noise2(p * 0.44) - 0.5) + 0.75 * (noise2(p * 1.35) - 0.5);
-  float cliff = max(1 - smoothstep(-7, 1, p.x), smoothstep(118, 125, p.x));
-  float shoulder = smoothstep(2.4, 8.0, slope);
-  float rocks = max(0, noise2(p * 0.23) - 0.58);
-  return riverFloor(p.x) + mix(slope, ridge, cliff) + max(bank, cliff) * rough +
-         shoulder * rocks * 6;
+  float floorY = riverFloor(p.x);
+  float slope = h - floorY;
+  float dune = 10 + 5.2 * noise2(p * 0.044) + 2.4 * noise2(p * 0.101);
+  float crest = max(1 - smoothstep(-13, 2, p.x), smoothstep(117, 131, p.x));
+  float delta = max(0, 3 - abs(slope - dune));
+  return floorY + mix(min(slope, dune) - delta * delta / 12, dune, crest);
 }
-vec3 gravel(vec2 p) {
-  float grainy = noise2(p * 2.7);
-  float gravelLight = 0.36 + 0.38 * noise2(p * 0.71) + 0.46 * grainy;
-  return mix(vec3(0.24, 0.20, 0.135), vec3(0.32, 0.36, 0.35),
-             noise2(p * 0.22)) *
-         gravelLight;
+vec3 sand(vec2 p) {
+  float mineral = noise2(p * 0.16);
+  float grains = grain(floor(p * 8));
+  return mix(vec3(0.52, 0.30, 0.145), vec3(0.82, 0.62, 0.35),
+             0.38 + 0.38 * mineral) *
+         (0.86 + 0.24 * grains);
 }
 vec3 hillColor(vec3 p, vec3 normal) {
-  vec2 q = p.xz + vec2(0.73, -0.5) * p.y;
-  float detail = noise2(q * 3.1);
-  float patches = noise2(q * 0.35);
+  vec2 q = p.xz + vec2(0.12, -0.24) * p.y;
+  float phase =
+      dot(q, vec2(2.3, 4.7)) + 6 * noise2(q * 0.20) + 2.4 * noise2(q * 0.41);
+  float ripple = sin(phase) + 0.28 * sin(2 * phase + 0.65);
   float altitude = p.y - riverFloor(p.x);
-  float grass = smoothstep(2.8, 5, altitude + patches * 2.5) *
-                smoothstep(0.65, 1.0, normal.y + 0.36 * patches) *
-                smoothstep(0.2, 0.65, noise2(q * 0.088) + 0.4 * detail);
-  vec3 moss = mix(vec3(0.012, 0.055, 0.042), vec3(0.17, 0.24, 0.074),
-                  noise2(q * 0.121));
-  vec3 stone =
-      gravel(q) * (0.32 + 0.55 * patches) * (0.66 + 0.52 * noise2(q * 1.6));
-  vec3 base = mix(stone, moss * (0.48 + 0.72 * patches + 0.49 * detail), grass);
+  float wind =
+      smoothstep(0.15, 0.75, noise2(q * 0.071)) * smoothstep(1, 6, altitude);
+  normal = normalize(normal + vec3(0.055, 0, 0.11) * ripple * wind);
+  vec3 base = sand(q) * mix(vec3(0.55, 0.48, 0.41), vec3(1),
+                            smoothstep(0.4, 4.2, altitude));
   float shade = 0;
   for (int i = 1; i <= 5; i++) {
     vec3 checkPoint = p + keyDirection * (i * i * 0.73);
@@ -50,9 +44,9 @@ vec3 hillColor(vec3 p, vec3 normal) {
   if (scene == damScene && p.x > 48 && p.x < 60 && abs(p.z - 20) < 19)
     shade = max(shade, smoothstep(-1, 1, damTop - p.y - 2 * (p.x - 48)));
   float endShade = smoothstep(0, 7, min(p.x - 1, 117 - p.x));
-  base *= 0.29 + 0.71 * endShade;
+  base *= 0.58 + 0.42 * endShade;
   return base *
-         (vec3(0.24, 0.32, 0.46) * (0.58 + 0.42 * normal.y) +
+         (vec3(0.23, 0.26, 0.34) * (0.58 + 0.42 * normal.y) +
           keyRadiance * max(0, dot(normal, keyDirection)) * (1 - 0.8 * shade));
 }
 vec2 interval(vec3 eye, vec3 direction, vec3 low, vec3 high, out vec3 normal) {
@@ -199,6 +193,12 @@ vec4 backdropAt(ivec2 pos, vec3 eye, vec3 direction) {
         mix(terrainSample(base + ivec2(0, 1)), terrainSample(base + 1), f.x),
         f.y);
   }
+  vec3 ground = eye + direction * result.w;
+  if (all(greaterThan(ground, vec3(1))) &&
+      all(lessThan(ground, vec3(grid.xyz) - 1))) {
+    float wet = smoothstep(0.01, 0.34, fill(ground + vec3(0, 0.7, 0)));
+    result.rgb *= mix(vec3(1), vec3(0.52, 0.48, 0.46), wet);
+  }
   footbridge(eye, direction, result.w, result.rgb);
   if (scene == damScene)
     drawDam(eye, direction, result.w, result.rgb);
@@ -207,16 +207,19 @@ vec4 backdropAt(ivec2 pos, vec3 eye, vec3 direction) {
 vec3 streamLight(vec3 p, vec3 normal, vec3 ray, float foam) {
   vec3 refracted = refract(ray, normal, 1 / refractiveIndex);
   float path = clamp((p.y - bed(p.xz)) / max(0.25, -refracted.y), 0.0, 18.0);
+  for (int step = 0; step < 3; step++) {
+    vec3 hit = p + path * refracted;
+    path = clamp(path + (hit.y - bed(hit.xz)) * 0.72, 0, 20);
+  }
   vec2 bottom = p.xz + path * refracted.xz;
   float focus = caustic(bottom);
-  vec3 source = gravel(bottom) * (0.26 + 0.23 * focus);
-  vec3 body = mix(vec3(0.008, 0.105, 0.145), source,
+  vec3 source = sand(bottom) * (0.25 + 0.34 * focus);
+  vec3 body = mix(vec3(0.005, 0.118, 0.17), source,
                   exp(-vec3(8.5, 3.9, 2.45) * path * cellMeters));
   vec3 reflected = reflect(ray, normal);
   float horizon =
       smoothstep(0.08, 0.57, reflected.y + 0.13 * sin(15 * reflected.x));
-  vec3 skyLight =
-      mix(vec3(0.047, 0.115, 0.085), vec3(0.67, 1.02, 1.28), horizon);
+  vec3 skyLight = mix(vec3(0.45, 0.30, 0.16), vec3(0.67, 1.02, 1.28), horizon);
   body *= 0.26 + 0.74 * smoothstep(0, 6, min(p.x - 1, 114 - p.x));
   if (scene == damScene)
     body *= 0.55 + 0.45 * smoothstep(0, 4, abs(p.x - 47));

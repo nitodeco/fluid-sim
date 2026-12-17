@@ -22,7 +22,7 @@ void traceLight(int id) {
     return;
   vec2 source = (vec2(id % size.x, id / size.x) + 0.5) / raysPerAxis;
   ivec2 cell = ivec2(source);
-  float depth = heightAt(cell) - 1;
+  float depth = heightAt(cell) - (scene == 0 ? 1 : bed(source));
   if (depth <= 0 || any(lessThan(cell, ivec2(1))) ||
       any(greaterThanEqual(cell, grid.xz - 1)))
     return;
