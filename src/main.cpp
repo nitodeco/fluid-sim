@@ -878,7 +878,8 @@ int main(int argc, char **argv) try {
              "  --light 8, --dense 80, --fine 160, --high 800, --ultra 8000.\n"
              "  High and ultra prioritize density over frame rate.\n"
              "  --sample renders three frames offscreen. --benchmark renders "
-             "thirty.\n";
+             "thirty.\n"
+             "  --gpu-profile renders thirty and prints GPU time per pass.\n";
       return 0;
     }
     if (arg == "--river")
