@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <random>
@@ -27,6 +28,7 @@ struct Settings {
   float angle = 0.46f, cellMeters = 0.1f, absorption = 1, dt = 1.f / 120,
         elevation = 0.39f;
   Material material = water;
+  float mouseX = 0, mouseY = 0, force = 0, zoom = 1;
 };
 struct Particle {
   float position[4], velocity[4];
@@ -266,13 +268,40 @@ void run(GLFWwindow *window, std::string_view mode) {
   std::array<double, 4> cost{};
 
   const bool timed = profile || !window;
+  const bool replay = mode == "--realtime";
+  auto titleStart = start;
+  int titleFrames = 0;
   const int frameLimit = profile ? 180 : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
-                      (!profile || steps < frameLimit * 4)
+                      (!profile || steps < frameLimit * 4) &&
+                      (!replay || steps < 1200)
                 : steps < frameLimit * 4) {
     auto frameStart = std::chrono::steady_clock::now();
     if (window) {
-      glfwPollEvents();
+      if (paused && !timed)
+        glfwWaitEventsTimeout(0.03);
+      else
+        glfwPollEvents();
+      double x, y;
+      glfwGetCursorPos(window, &x, &y);
+      settings.mouseX = float(x / width - 0.5);
+      settings.mouseY = float(y / height - 0.5);
+      settings.force = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) -
+                       glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT);
+      float elapsed =
+          std::chrono::duration<float>(frameStart - previous).count();
+      float cameraStep = std::min(elapsed, 0.05f);
+      settings.zoom = std::clamp(
+          settings.zoom + cameraStep * (glfwGetKey(window, GLFW_KEY_EQUAL) -
+                                        glfwGetKey(window, GLFW_KEY_MINUS)),
+          0.7f, 1.9f);
+      if (replay) {
+        float seconds = steps * settings.dt;
+        settings.mouseX = 0.24f * std::sin(seconds * 2);
+        settings.mouseY = 0.11f;
+        settings.force = seconds > 1 ? 1 : 0;
+        settings.angle = 0.46f + seconds * 0.32f;
+      }
       if (glfwGetKey(window, GLFW_KEY_ESCAPE))
         break;
       bool spaceDown = glfwGetKey(window, GLFW_KEY_SPACE);
@@ -283,11 +312,13 @@ void run(GLFWwindow *window, std::string_view mode) {
         queue.waitIdle();
         reset(*device, *buffers[0].memory);
       }
-      settings.angle += 0.025f * (glfwGetKey(window, GLFW_KEY_RIGHT) -
-                                  glfwGetKey(window, GLFW_KEY_LEFT));
+      settings.angle += 1.4f * cameraStep *
+                        (glfwGetKey(window, GLFW_KEY_RIGHT) -
+                         glfwGetKey(window, GLFW_KEY_LEFT));
       settings.elevation = std::clamp(
-          settings.elevation + 0.02f * (glfwGetKey(window, GLFW_KEY_UP) -
-                                        glfwGetKey(window, GLFW_KEY_DOWN)),
+          settings.elevation + 1.1f * cameraStep *
+                                   (glfwGetKey(window, GLFW_KEY_UP) -
+                                    glfwGetKey(window, GLFW_KEY_DOWN)),
           0.1f, 1.45f);
       if (glfwGetKey(window, GLFW_KEY_1)) {
         settings.material = water;
@@ -297,6 +328,22 @@ void run(GLFWwindow *window, std::string_view mode) {
         settings.material = silicone;
         settings.absorption = 3;
       }
+    }
+    if (window && !timed) {
+      double seconds =
+          std::chrono::duration<double>(frameStart - titleStart).count();
+      if (seconds >= 0.5) {
+        auto title = std::format(
+            "Fluid | {} | {} | Mouse lift/push | Arrows orbit | +/- zoom | R "
+            "reset | Space pause",
+            settings.absorption == 1 ? "1 Water" : "2 Silicone oil",
+            paused ? "Paused"
+                   : std::format("{:.0f} FPS", titleFrames / seconds));
+        glfwSetWindowTitle(window, title.c_str());
+        titleStart = frameStart;
+        titleFrames = 0;
+      }
+      titleFrames++;
     }
     auto cmd = frames[slot];
     auto &ready = acquired[slot];
@@ -423,13 +470,13 @@ void run(GLFWwindow *window, std::string_view mode) {
       cost[3] += std::chrono::duration<double, std::milli>(
                      std::chrono::steady_clock::now() - splitStart)
                      .count();
-    if (timed)
+    if (timed || replay)
       timings.push_back(std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - frameStart)
                             .count());
   }
   queue.waitIdle();
-  if (timed && !timings.empty()) {
+  if (!timings.empty()) {
     if (breakdown) {
       std::cout << "Split submissions (ms incl. synchronization): physics, "
                    "splat, filter, shading:";

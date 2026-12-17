@@ -59,12 +59,10 @@ vec3 environment(vec3 origin, vec3 ray) {
 }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
-  vec3 back = vec3(sin(angle) * cos(elevation), sin(elevation),
-                   cos(angle) * cos(elevation));
-  vec3 right = vec3(cos(angle), 0, -sin(angle));
-  vec3 up = cross(back, right);
-  vec3 eye = vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) + back * 76;
-  float focal = 1.48 * screen.y;
+  mat3 basis = cameraBasis();
+  vec3 right = basis[0], up = basis[1], back = basis[2];
+  vec3 eye = cameraEye(back);
+  float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
   if (pass == 1) {
     if (id >= grid.w || particles[id].position.w == 0)

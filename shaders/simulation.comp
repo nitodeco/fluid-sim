@@ -137,6 +137,16 @@ void main() {
     vec3 velocity = initial + vec3(0, -9.81 * dt / cellMeters, 0) +
                     diffusion * (dynamicViscosity * laplacian +
                                  tension * curvature * gradient / cellMeters);
+    if (force != 0) {
+      mat3 basis = cameraBasis();
+      vec3 ray = normalize(
+          basis * vec3(mouse * vec2(screen) * vec2(1, -1), -focalLength()));
+      vec3 offset = vec3(pos) + 0.5 - cameraEye(basis[2]);
+      vec3 radial = offset - dot(offset, ray) * ray;
+      float influence = exp(-0.09 * dot(radial, radial));
+      velocity +=
+          force * dt * influence * vec3(-45 * radial.z, 560, 45 * radial.x);
+    }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
         velocity[axis] = 0;
