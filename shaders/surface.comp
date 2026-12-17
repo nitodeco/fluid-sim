@@ -9,6 +9,7 @@ struct Pixel {
 layout(std430, binding = 2) buffer Pixels { Pixel pixels[]; };
 layout(std430, binding = 3) buffer Image { uint rgba[]; };
 layout(std430, binding = 5) buffer Light { uint columns[]; };
+layout(std430, binding = 8) buffer Shading { uint shaded[]; };
 const vec3 light = vec3(-0.4, 0.8, 0.3);
 #include "caustics.glsl"
 int columnIndex(ivec2 cell) {
@@ -56,6 +57,8 @@ vec2 filterDepth(ivec2 pos, bool vertical) {
 float slope(ivec2 pos, ivec2 offset, float center) {
   float left = center - pixels[indexOf(pos - offset)].surface.x;
   float right = pixels[indexOf(pos + offset)].surface.x - center;
+  if (abs(left - right) < 0.12)
+    return 0.5 * (left + right);
   return abs(left) < abs(right) ? left : right;
 }
 vec3 environment(vec3 origin, vec3 ray) {
@@ -87,6 +90,26 @@ vec3 environment(vec3 origin, vec3 ray) {
     floorColor *= 0.78 + 0.38 * caustic(floorPos + 0.5 * grid.xz);
   return mix(floorColor, sky,
              smoothstep(4.3, 15.0, length(floorPos) * cellMeters));
+}
+vec3 colorAt(ivec2 pos) { return unpackUnorm4x8(shaded[indexOf(pos)]).rgb; }
+float luminance(vec3 bgr) { return dot(bgr, vec3(0.0722, 0.7152, 0.2126)); }
+vec3 antialias(ivec2 pos) {
+  vec3 center = colorAt(pos);
+  vec3 north = colorAt(pos - ivec2(0, 1)), south = colorAt(pos + ivec2(0, 1));
+  vec3 west = colorAt(pos - ivec2(1, 0)), east = colorAt(pos + ivec2(1, 0));
+  float horizontal = luminance(east - west),
+        vertical = luminance(south - north);
+  float contrast = max(abs(horizontal), abs(vertical));
+  if (contrast < 0.045)
+    return center;
+  // Follow the edge tangent and blend the two bilinear samples on either side.
+  vec2 tangent = vec2(-vertical, horizontal) / contrast;
+  ivec2 diagonal = ivec2(sign(tangent));
+  vec3 corners = colorAt(pos + diagonal) + colorAt(pos - diagonal);
+  vec2 f = abs(tangent) * 0.85;
+  vec3 filtered = mix(mix(center, 0.5 * (east + west), f.x),
+                      mix(0.5 * (north + south), 0.5 * corners, f.x), f.y);
+  return mix(center, filtered, 0.72 * smoothstep(0.045, 0.17, contrast));
 }
 void main() {
   int id = int(gl_GlobalInvocationID.x);
@@ -177,6 +200,8 @@ void main() {
       color += vec3(1.7) * pow(max(0, dot(reflection, normalize(light))), 90);
     } else
       color = environment(eye, ray);
-    rgba[id] = packUnorm4x8(vec4(pow(color.bgr, vec3(1 / 2.2)), 1));
+    shaded[id] = packUnorm4x8(vec4(pow(color.bgr, vec3(1 / 2.2)), 1));
+  } else if (pass == 5) {
+    rgba[id] = packUnorm4x8(vec4(antialias(pos), 1));
   }
 }

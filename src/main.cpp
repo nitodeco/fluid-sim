@@ -136,6 +136,12 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(surface);
   auto colors =
       static_cast<unsigned char *>(device.mapMemory(image, 0, VK_WHOLE_SIZE));
+  int bright = 0, dark = 0;
+  for (int pixel = 0; pixel < width * height; pixel++) {
+    const auto green = colors[pixel * 4 + 1];
+    bright += green > 160;
+    dark += green < 100;
+  }
   std::ofstream output(settled ? "settled.ppm"
                        : isOil ? "oil.ppm"
                                : "dam-break.ppm",
@@ -147,7 +153,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   device.unmapMemory(image);
   std::cout << "Centroid " << meanX << ", " << meanY << " visible pixels "
             << visible << " foam " << foam << " spray " << spray << "\n";
-  if (!output || visible < 10000)
+  if (!output || visible < 10000 || bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
   if (settled) {
     constexpr double restVolume = count / 8.0;
@@ -257,7 +263,8 @@ void run(GLFWwindow *window, std::string_view mode) {
       allocate(*device, gpu, cellCount * 16),
       allocate(*device, gpu, (nx + ny) * (nz + ny) * sizeof(uint32_t)),
       allocate(*device, gpu, nx * nz * sizeof(uint32_t)),
-      allocate(*device, gpu, nx * nz * 4 * 4 * sizeof(uint32_t))};
+      allocate(*device, gpu, nx * nz * 4 * 4 * sizeof(uint32_t)),
+      allocate(*device, gpu, pixelCount * sizeof(uint32_t))};
   auto type = DescriptorType::eStorageBuffer;
   auto stage = ShaderStageFlagBits::eCompute;
   std::vector<DescriptorSetLayoutBinding> bindings;
@@ -456,7 +463,7 @@ void run(GLFWwindow *window, std::string_view mode) {
     }
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
-    for (int pass = 0; pass < 5; pass++) {
+    for (int pass = 0; pass < 6; pass++) {
       dispatch(pass, pass == 1 ? count : pixelCount);
       if (breakdown && (pass == 1 || pass == 3)) {
         measure(pass == 1 ? 1 : 2);
