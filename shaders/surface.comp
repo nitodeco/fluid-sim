@@ -56,6 +56,8 @@ vec2 filterDepth(ivec2 pos, bool vertical) {
   // Truong & Yuksel (2018), separable narrow-range filter with symmetric
   // rejection.
   float radius = surfaceRadius();
+  if (scene == fillScene)
+    radius *= .78;
   float sigma = clamp(
       (pass < 4 ? 0.7 : 1.25) * radius * focalLength() / center.x, 1.0, 8.0);
   int extent = int(ceil(2.5 * sigma));
@@ -194,7 +196,10 @@ void main() {
           center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
       float diameter = mist[id * 2 + 1].w;
       float life = smoothstep(.0, .18, m.w);
-      if (diameter > .00026)
+      if (scene == fillScene && diameter > .00026)
+        sprayDrop(point, depth,
+                  diameter * focal / (2. * cellMeters * depth) * life);
+      else if (diameter > .00026)
         sprayDrop(point, depth,
                   clamp(diameter * focal / (2. * cellMeters * depth), .12, .6) *
                       life);
@@ -212,7 +217,8 @@ void main() {
               continue;
             vec2 delta = vec2(pixel) + .5 - point;
             atomicAdd(columns[hazeOffset() + targetPixel],
-                      uint(40. * life * exp(-.35 * dot(delta, delta))));
+                      uint((scene == fillScene ? 4. : 40.) * life *
+                           exp(-.35 * dot(delta, delta))));
           }
       }
     }

@@ -84,7 +84,36 @@ void advanceBody() {
   }
   reaction = 0;
 }
+// Secondary tracers sample breakup without duplicating bulk water mass.
+// Surface creation costs sigma * area / mass = 6 sigma / (rho d).
+void emitSpray(int id, vec3 point, float lostSpeedSquared) {
+  vec3 r = samplePoint(identities[id] +
+                       uint(round(simulationSeconds / dt)) * 2654435761u);
+  float diameter = .00005 * pow(36., r.z);
+  float available = lostSpeedSquared - 12. * tension / (density * diameter);
+  if (available <= 0.)
+    return;
+  point.y = max(point.y, 1.3);
+  for (int n = 0;
+       n < 3 && cells[indexOf(ivec3(point))].weights.w > samplesPerCell / 2;
+       n++)
+    point.y += .45;
+  if (cells[indexOf(ivec3(point))].weights.w > samplesPerCell / 2)
+    return;
+  float angle = 6.283185 * r.x;
+  vec3 direction = normalize(vec3(cos(angle), .45 + 1.6 * r.y, sin(angle)));
+  float speed = sqrt(available) * .48 / cellMeters;
+  if (atomicAdd(branches.y, 1u) >= uint(mistSlots))
+    return;
+  uint slot = atomicAdd(impacts, 1u) % uint(mistSlots);
+  mist[slot * 2] = vec4(point, 1.6);
+  mist[slot * 2 + 1] = vec4(direction * speed, diameter);
+  if (diameter < .00026)
+    atomicAdd(lateBranches.x, 1u);
+}
 void advanceMist(int id) {
+  if (id == 0 && scene == fillScene)
+    branches.y = 0u;
   if (id == 0)
     advanceBody();
   if (id >= mistSlots)
@@ -93,6 +122,8 @@ void advanceMist(int id) {
   if (point.w > 0.) {
     vec3 wind = vec3(3. + sin(point.z * .83 + simulationSeconds * 3.), 6.,
                      1.4 * cos(point.x));
+    if (scene == fillScene)
+      wind = vec3(0);
     // Schiller-Naumann drag. Integrate the relaxation analytically so fine
     // aerosol remains stable when its response time is shorter than dt.
     const float airViscosity = 1.81e-5, airDensity = 1.2;
@@ -101,14 +132,24 @@ void advanceMist(int id) {
                airViscosity;
     float drag = 18. * airViscosity * (1. + .15 * pow(re, .687)) /
                  (density * diameter * diameter);
+    if (scene == fillScene && re >= 1000.)
+      drag = .75 * .44 * airDensity * length(motion.xyz) * cellMeters /
+             (density * diameter);
     vec3 terminal = wind - vec3(0, 9.81 / (cellMeters * drag), 0);
+    vec3 incoming = motion.xyz;
     motion.xyz = mix(terminal, motion.xyz, exp(-dt * drag));
-    point.xyz += dt * motion.xyz;
+    if (scene == fillScene)
+      point.xyz += terminal * dt + (incoming - motion.xyz) / drag;
+    else
+      point.xyz += dt * motion.xyz;
     point.w -= dt;
+    if (scene == fillScene && (point.x < 1. || point.z < 1. || point.z > 23. ||
+                               geometry(point.xyz) < 0.))
+      point.w = 0.;
     if (point.y < 1. ||
         cells[indexOf(ivec3(point.xyz))].weights.w > samplesPerCell / 2)
       point.w = 0.;
-  } else {
+  } else if (scene != fillScene) {
     uint tick = uint(round(simulationSeconds / dt));
     uint source = (uint(id) * 2654435761u + tick * 9049u) % uint(grid.w);
     Particle parent = readParticle(int(source));

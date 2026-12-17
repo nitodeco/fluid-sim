@@ -101,7 +101,7 @@ vec3 solidNormal(vec3 p) {
 vec3 boundaryVelocity(vec3 p) {
   if (scene == fillScene && p.y == 34. && p.x >= 7. && p.x < 10. &&
       abs(p.z - 12.) < 8.)
-    return vec3(0, -12.5, 0);
+    return vec3(0, -15., 0);
   if (scene == turbine && p.x > 21.)
     return body.y * vec3(hub.y - p.y, p.x - hub.x, 0);
   if (fallingBody())

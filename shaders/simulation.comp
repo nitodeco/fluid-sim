@@ -27,7 +27,11 @@ bool liquid(int id) { return cells[id].weights.w > 0; }
 float momentumScale() {
   return samplesPerCell > 80 ? 524288.0 / samplesPerCell : 4096.0;
 }
+#ifdef FILL_TANK
+const float flip = .94;
+#else
 const float flip = 0.855;
+#endif
 vec3 gatherDense(vec3 pos, vec3 incoming) {
   vec3 fraction = fract(pos - 0.5);
   vec4 correction = vec4(0);
@@ -154,8 +158,8 @@ void transfer(int id, bool scatter) {
                          max(breaking,
                              spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
-  particle.position.w = spray ? 0.0025 / cellMeters
-                              : ((exposed || outer) ? surfaceRadius() : 0.0);
+  particle.position.w =
+      spray ? sprayRadius() : ((exposed || outer) ? surfaceRadius() : 0.0);
   if (pos.y < 2.0)
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
   if (scene == 0) {
@@ -251,6 +255,17 @@ void transfer(int id, bool scatter) {
     if ((collision.x || collision.z) && !collision.y) {
       float scatterFactor = fract(float(identities[id]) * 0.618034);
       velocity.y += aeration * impact * 0.58 * scatterFactor * scatterFactor;
+    }
+  }
+  if (scene == fillScene && incoming.y < -30. && bounded.x < 22. &&
+      bounded.y < 30. && (exposed || collision.y)) {
+    vec3 impactVelocity = mix(velocity, vec3(0), collision);
+    float lost =
+        (dot(incoming, incoming) - dot(impactVelocity, impactVelocity)) *
+        cellMeters * cellMeters;
+    if (lost > 1. && impactVelocity.y > incoming.y + 5.) {
+      foam = max(foam, .46 * smoothstep(1., 12., lost));
+      emitSpray(id, bounded, lost);
     }
   }
   particle.velocity.w = foam;
@@ -391,9 +406,11 @@ void main() {
     if (id >= grid.w)
       return;
     identities[id] = uint(id);
-    if (scene == fillScene)
+    if (scene == fillScene) {
       writeParticle(id, Particle(vec4(0), vec4(0)));
-    else if (scene >= falls)
+      copyParticle(id, id);
+      sortedIdentities[id] = uint(id);
+    } else if (scene >= falls)
       seedExperiment(id, false);
     else if (scene != 0)
       seedValley(id, false);
@@ -426,15 +443,15 @@ void main() {
     bool dormant =
         valid && scene == fillScene && readParticle(id).position.x == 0.;
     if (dormant && pass == 6) {
-      int batch = 5 * samplesPerCell;
+      int batch = 6 * samplesPerCell;
       int lane = id - terrainStride * batch;
       if (lane >= 0 && lane < batch) {
         vec3 r = samplePoint(uint(lane) + 1u +
                              uint(round(simulationSeconds / dt)) * uint(batch));
         vec3 start =
-            vec3(7. + 3. * r.x, 33.8 - (12.5 * dt) * r.y, 4. + 16. * r.z);
+            vec3(7. + 3. * r.x, 33.8 - (15. * dt) * r.y, 4. + 16. * r.z);
         writeParticle(
-            id, Particle(vec4(start, surfaceRadius()), vec4(0, -12.5, 0, 0)));
+            id, Particle(vec4(start, surfaceRadius()), vec4(0, -15., 0, 0)));
         atomicAdd(emissions, 1u);
         valid = true;
       } else

@@ -5,15 +5,19 @@ struct Particle {
 };
 
 #include "settings.glsl"
+#ifdef FILL_TANK
+#define scene 10
+#endif
 vec3 cameraEye(vec3 back) {
   if (scene == 10)
-    return vec3(33, 17, 12) + back * 76.;
+    return vec3(34, 15, 12) + back * 82.;
   if (scene >= 4)
     return vec3(36, 20, 16) + back * 105.;
   return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) +
          back * (scene == 0 ? 7.6 / cellMeters : 131.0);
 }
 float focalLength() { return 1.48 * screen.y * zoom; }
+float sprayRadius() { return (scene == 10 ? .0009 : .0025) / cellMeters; }
 float surfaceRadius() { return samplesPerCell > 8 ? 0.31 : 0.57; }
 
 #ifdef PACKED_PARTICLES
@@ -26,7 +30,7 @@ Particle readParticle(int id) {
                       (raw.y >> 8) & 0xfffffu);
   uint type = raw.y >> 28;
   float radius =
-      type == 0u ? 0 : (type == 1u ? 0.0025 / cellMeters : surfaceRadius());
+      type == 0u ? 0 : (type == 1u ? sprayRadius() : surfaceRadius());
   vec4 motion = vec4(unpackSnorm2x16(raw.z), unpackSnorm2x16(raw.w));
   return Particle(vec4(vec3(coord) / 8192, radius),
                   motion * vec4(128, 128, 128, 1));

@@ -84,7 +84,7 @@ struct Settings {
   int raysPerAxis = 8, texelsPerAxis = 4;
   int calm = 0;
   float targetX = 0, targetZ = 0, offshore = 0;
-  bool packed() const { return samplesPerCell > 80; }
+  bool packed() const { return samplesPerCell > 80 || scene == Scene::Fill; }
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
 static_assert(sizeof(Settings) <= 128);
@@ -191,8 +191,8 @@ struct PackedParticle {
 };
 static_assert(sizeof(PackedParticle) == 16);
 
-Particle readParticle(const void *memory, int index, bool packed) {
-  if (!packed)
+Particle readParticle(const void *memory, int index, const Settings &settings) {
+  if (!settings.packed())
     return static_cast<const Particle *>(memory)[index];
   const auto &p = static_cast<const PackedParticle *>(memory)[index];
   auto type = p.yz >> 28;
@@ -202,7 +202,8 @@ Particle readParticle(const void *memory, int index, bool packed) {
            float((p.xy >> 20) | ((p.yz & 255) << 12)) / 8192,
            float((p.yz >> 8) & 0xfffff) / 8192,
            type == 0   ? 0.f
-           : type == 1 ? 0.0025f / cellMeters
+           : type == 1 ? (settings.scene == Scene::Fill ? .0009f : .0025f) /
+                             settings.spacing
                        : 0.31f},
           {p.velocity[0] * (128.f / 32767), p.velocity[1] * (128.f / 32767),
            p.velocity[2] * (128.f / 32767), p.velocity[3] / 32767.f}};
@@ -215,16 +216,23 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   const void *particles = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
   const bool isOil = mode == "--oil", settled = mode == "--settle";
   int live = 0;
+  double fallSpeed = 0;
+  int falling = 0;
   int foam = 0, spray = 0;
   float maxSprayRadius = 0, peakHeight = 0;
   std::vector<int> occupancy(settings.cells());
   double speedSquared = 0;
   double meanX = 0, meanY = 0;
   for (int i = 0; i < count; i++) {
-    auto p = readParticle(particles, i, settings.packed());
+    auto p = readParticle(particles, i, settings);
     if (settings.scene == Scene::Fill && p.position[0] == 0)
       continue;
     ++live;
+    if (settings.scene == Scene::Fill && p.position[0] < 14 &&
+        p.position[1] > 26 && p.position[1] < 27 && p.velocity[1] < 0) {
+      fallSpeed -= p.velocity[1] * settings.spacing;
+      ++falling;
+    }
     for (int axis = 0; axis < 3; axis++) {
       if (!(p.position[axis] >= 1 &&
             p.position[axis] <= settings.grid[axis] - 1 &&
@@ -249,6 +257,9 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     meanY += p.position[1] / count;
   }
   device.unmapMemory(memory);
+  if (falling)
+    std::cout << "Sheet velocity at 44 cm drop " << fallSpeed / falling
+              << " m/s\n";
   if (expected >= 0 && live != expected)
     throw std::runtime_error("Particle budget mismatch");
   const auto filled = std::count_if(occupancy.begin(), occupancy.end(),
@@ -300,8 +311,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (!output || visible < (settings.scene == Scene::Fill ? 200 : 10000) ||
       bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
-  if (2 * maxSprayRadius * (settings.packed() ? cellMeters : settings.spacing) >
-      0.00501f)
+  if (2 * maxSprayRadius * settings.spacing > 0.00501f)
     throw std::runtime_error("Oversized spray");
   if (settings.scene == Scene::Blast && mode == "--benchmark" &&
       peakHeight < 16.f)
@@ -393,13 +403,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   if (meander && samples == 0)
     samples = 800;
   if (samples == 0)
-    samples = fill  ? 48
+    samples = fill  ? 64
               : lab ? (fallingBody(scene) || scene == Scene::Blast ? 48 : 80)
               : scene == Scene::Tank ? 100
               : scene == Scene::Dam  ? 120
                                      : 160;
   if (fill && samples == 8)
-    samples = 16;
+    samples = 24;
   if (fill && samples > 160)
     throw std::runtime_error(
         "Use --fill with --light, default, --fine or --dense");
@@ -495,6 +505,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.elevation = .28f;
   }
   const int cellCount = settings.cells();
+  const int pressurePairs =
+      fill ? 27 * settings.grid[1] * settings.grid[2] : cellCount / 2;
   const int volumeCells =
       lab ? std::array{7800, 6400, 21000, 21000, 2600, 21000, 26000}[experiment]
       : valley ? (scene == Scene::Dam ? 7040 : 6264)
@@ -734,19 +746,22 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                             : stream ? "/creek.spv"
                                      : "/bay.spv")
              : loadPipeline(*device, *pipelineLayout,
-                            settings.packed() ? "/simulation-packed.spv"
-                                              : "/simulation.spv");
+                            fill                ? "/simulation-fill.spv"
+                            : settings.packed() ? "/simulation-packed.spv"
+                                                : "/simulation.spv");
   auto hydraulics = estuary
                         ? loadPipeline(*device, *pipelineLayout, "/pontar.spv")
                         : UniquePipeline{};
-  auto pressure = (bay || refuel)
-                      ? UniquePipeline{}
-                      : loadPipeline(*device, *pipelineLayout, "/pressure.spv");
-  auto rendering = (bay || refuel)
-                       ? UniquePipeline{}
-                       : loadPipeline(*device, *pipelineLayout,
-                                      settings.packed() ? "/surface-packed.spv"
-                                                        : "/surface.spv");
+  auto pressure = (bay || refuel) ? UniquePipeline{}
+                                  : loadPipeline(*device, *pipelineLayout,
+                                                 fill ? "/pressure-fill.spv"
+                                                      : "/pressure.spv");
+  auto rendering =
+      (bay || refuel) ? UniquePipeline{}
+                      : loadPipeline(*device, *pipelineLayout,
+                                     fill                ? "/surface-fill.spv"
+                                     : settings.packed() ? "/surface-packed.spv"
+                                                         : "/surface.spv");
   auto commands = device->createCommandPoolUnique(
       {CommandPoolCreateFlagBits::eResetCommandBuffer, family});
   constexpr uint32_t slots = 2;
@@ -1133,6 +1148,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     };
     cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
     if (initialize && !refuel && !meander) {
+      if (fill)
+        settings.grid[3] = count;
       dispatch(9, lab ? std::max(count, mistSlots) : count);
       if (stream) {
         parity ^= 1;
@@ -1143,7 +1160,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       // Dense substeps gather particles for the next substep as they move.
       if (dense && !bay) {
         dispatch(16, cellCount);
-        dispatch(1, count);
+        if (fill)
+          settings.grid[3] = 1;
+        else
+          dispatch(1, count);
       }
     }
     auto now = std::chrono::steady_clock::now();
@@ -1300,11 +1320,16 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       // range of empty slots each step until the next sort.
       if (stepCount > 0 && (!fill || !steps || sinceSort + stepCount > 6)) {
         sinceSort = 0;
+        // Only sort slots that could have received water. Both buffers
+        // start empty, so newly exposed slots are safe after a parity swap.
+        if (fill)
+          settings.grid[3] = std::min(
+              count, (std::min(steps, volumeCells / 6) + 8) * 6 * samples);
         for (int pass : {10, 11, 12, 14, 15, 13})
           dispatch(pass, pass == 10                 ? cellCount
                          : pass == 14               ? 128
                          : pass == 12 || pass == 15 ? sortBlocks * 128
-                                                    : count);
+                                                    : settings.grid[3]);
         parity ^= 1;
         cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
                                sets[parity], {});
@@ -1322,8 +1347,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         cmd.bindPipeline(PipelineBindPoint::eCompute, *pressure);
         currentPipeline = "pressure";
         for (int i = 0; i < pressureIterations; i++) {
-          dispatch(0, cellCount / 2);
-          dispatch(1, cellCount / 2);
+          dispatch(0, pressurePairs);
+          dispatch(1, pressurePairs);
         }
         cmd.bindPipeline(PipelineBindPoint::eCompute, *simulation);
         currentPipeline = "sim";
@@ -1332,8 +1357,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           dispatch(8, cellCount);
         if (fill)
           settings.terrainStride = sinceSort++;
-        dispatch(6, count);
-        if (lab && !fill)
+        dispatch(6, settings.grid[3]);
+        if (lab)
           dispatch(17, mistSlots);
         steps++;
       }
@@ -1362,13 +1387,13 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                           ((settings.screen[1] + stride - 1) / stride));
         }
         for (int pass = 0; pass < 8; pass++) {
-          int items = pass == 1 ? count : pixelCount;
+          int items = pass == 1 ? settings.grid[3] : pixelCount;
           if (pass == 0)
             items = std::max(items, lightTexels);
           if (pass == 2)
             items = std::max(items, lightRays);
           dispatch(pass, items);
-          if (lab && !fill && pass == 1)
+          if (lab && pass == 1)
             dispatch(9, mistSlots);
           if (breakdown && (pass == 1 || pass == 5)) {
             measure(pass == 1 ? 1 : 2);
@@ -1451,8 +1476,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           device->mapMemory(*buffers[parity ? 11 : 0].memory, 0, VK_WHOLE_SIZE);
       int pinned = 0;
       for (int i = 0; i < count; i++)
-        pinned += readParticle(particles, i, settings.packed()).position[1] >
-                  ny - 1.11f;
+        pinned += readParticle(particles, i, settings).position[1] > ny - 1.11f;
       device->unmapMemory(*buffers[parity ? 11 : 0].memory);
       std::cout << "Ceiling contact after rebound " << pinned << "\n";
       if (pinned > count / 1000)
@@ -1624,10 +1648,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         std::cout << "Emitted " << stats.emissions << " exited " << stats.outlet
                   << " active " << expected << " first discharge s "
                   << stats.left / 120. << " pipe entries "
-                  << stats.gateCrossings << "\n";
-        if (stats.emissions != unsigned(steps) * 5u * unsigned(samples) ||
+                  << stats.gateCrossings << " spray tracers " << stats.impacts
+                  << " mist tracers " << stats.lateLeft << "\n";
+        if (stats.emissions != unsigned(steps) * 6u * unsigned(samples) ||
             stats.closedLeaks ||
-            ((mode == "--settle" || record) &&
+            (steps >= 240 && (!stats.impacts || !stats.lateLeft)) ||
+            ((mode == "--settle" || record || options.steps >= 6000) &&
              (!stats.outlet || stats.left < 2400)))
           invalidFlow = true;
       }
@@ -1664,9 +1690,12 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                   << stats.height * cellMeters << " m "
                   << stats.speed * cellMeters << " m/s\n";
     }
+    if (fill)
+      settings.grid[3] = count;
     check(*device, *buffers[parity ? 11 : 0].memory, *buffers[3].memory,
           *buffers[2].memory, mode, settings, expected);
-    checkPressure(*device, *buffers[1].memory, cellCount);
+    if (!fill || steps > 1)
+      checkPressure(*device, *buffers[1].memory, cellCount);
     if (invalidFlow)
       throw std::runtime_error("Invalid fill or drain");
   }
@@ -1719,14 +1748,14 @@ int main(int argc, char **argv) try {
       scene = Scene::Pontar;
     else if (arg == "--export-state" || arg == "--view" || arg == "--steps") {
       if (++i >= argc)
-        throw std::runtime_error("Missing Pontar option");
+        throw std::runtime_error("Missing simulation option");
       if (arg == "--export-state")
         options.output = argv[i];
       else {
         double v = cryo::number(argv[i]);
         if (!(v >= 1 && v == std::floor(v) &&
               v <= (arg == "--view" ? 8 : 10000000)))
-          throw std::runtime_error("Invalid Pontar steps or view");
+          throw std::runtime_error("Invalid steps or view");
         if (arg == "--view")
           options.view = int(v) - 1;
         else

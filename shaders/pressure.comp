@@ -8,7 +8,13 @@ void main() {
   // Neighbors always have the opposite parity. Only liquid cells inside the
   // wall shell are active.
   int halfId = int(gl_GlobalInvocationID.x);
+#ifdef FILL_TANK
+  // The flow beyond the lip is ballistic, with no projected pressure.
+  int row = halfId / 27;
+  halfId = row * (grid.x / 2) + halfId % 27;
+#else
   int row = halfId / (grid.x / 2);
+#endif
   int plane = grid.x * grid.y;
   int id = 2 * halfId + ((row % grid.y + row / grid.y + pass) & 1);
   if (id >= grid.x * grid.y * grid.z || pressure[id].w == 0)

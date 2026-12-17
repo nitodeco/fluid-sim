@@ -31,6 +31,7 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | Key | Flag | What to try |
 | --- | --- | --- |
 | F1 | `--tank` | Watch a column collapse, rebound and settle. Switch to silicone oil and restart. |
+| G | `--fill` | [Fill an empty glass tank](#glass-tank) until the water drains through the high pipe. |
 | F2 | `--river` | Follow the continuous flow through the valley. Outgoing particles recycle at the inlet. |
 | F3 | `--dam` | Start with `--dam --gate 25` for a quarter-open gate. |
 | F4 | `--bay` | Pan along the shoreline as waves flood and expose sand. |
@@ -54,6 +55,22 @@ Switch scenes with the function keys or pass one scene flag at launch. On some M
 | `[` / `]` | Lower / raise the dam gate |
 | `C` / `O` | Close / open the dam gate |
 | `I`, `J`, `K`, `L` | Pan in the bay |
+
+## Glass tank
+
+Run `./build/release/fluid --fill`. Press **R** to empty the tank, **Space** to pause or the arrow keys to orbit. The inlet releases a 0.18 × 0.96 m sheet at 0.90 m/s, giving 155.52 L/s. The pipe starts 0.918 m above the floor. Water must reach it before it can drain. Beyond the pipe lip the jet falls under gravity until it reaches the floor grate.
+
+The solver uses 6 cm grid cells, 120 physics steps per second and 64 particles per full cell. Use `--light` for 24, `--dense` for 80 or `--fine` for 160. The particle count at startup describes allocated capacity. Emitted particles enter the water balance and vacated slots can be reused.
+
+Impacts can emit secondary tracers 50 µm to 1.8 mm across. Their launch depends on kinetic energy loss and surface tension. Gravity and drag in still air control flight. The breakup distribution is approximate. These tracers represent spray for rendering and have no separate mass or feedback into the liquid. The grid cannot resolve individual millimetre-scale interfaces.
+
+```sh
+./build/release/fluid --fill --settle
+./build/release/fluid --fill --steps 240
+./build/release/fluid --fill --fill-video | ffmpeg -f rawvideo -pixel_format bgra -video_size 1280x800 -framerate 60 -i - -c:v libx264 -pix_fmt yuv420p glass-tank.mp4
+```
+
+`--settle` renders all 50 seconds, reports the last ten seconds separately and checks particle balance, leakage and storage drift. `--steps` renders only the final frame to `fill.ppm`. Video export writes 3,000 frames at a fixed simulation cadence. Use the benchmark from `--settle` to measure rendering speed.
 
 ## Pontar estuary
 
