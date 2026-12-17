@@ -89,6 +89,13 @@ struct BubbleLedger {
   uint surfacedParcels, burstParcels, reserved0, reserved1;
 };
 const int bubbleSlots = 131072;
+// Per-cell particle position moments about the cell corner, three records
+// per cell: (sum x, sum y, sum z, count), (sum xx, yy, zz, xy), (xz, yz).
+layout(std430, binding = 19) buffer Moments { ivec4 moments[]; };
+const float momentScale = 1024.;
+// Per-cell anisotropic kernel for surface particles: six half-precision
+// entries of the unit-volume ellipsoid matrix and its longest semi-axis.
+layout(std430, binding = 20) buffer Ellipsoids { uvec4 ellipsoids[]; };
 layout(std430, binding = 18) buffer Bubbles {
   BubbleLedger bubbleLedger;
   Bubble bubbles[];

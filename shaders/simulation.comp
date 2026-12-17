@@ -621,6 +621,27 @@ void main() {
       atomicAdd(accumulators[cell].z, total.z);
       atomicAdd(accumulators[cell].w, total.w);
     }
+#ifdef FILL_TANK
+    // The last substep of a frame gathers position moments for the
+    // renderer's anisotropic kernels.
+    if (pass == 6 && calm == 1) {
+      vec3 local = fract(particle.position.xyz);
+      ivec4 first = ivec4(round(local * momentScale), 1);
+      ivec4 second = ivec4(round(local * local * momentScale),
+                           round(local.x * local.y * momentScale));
+      ivec4 third = ivec4(round(local.x * local.z * momentScale),
+                          round(local.y * local.z * momentScale), 0, 0);
+      bool leads = groupKey(cell, valid, first).leads;
+      groupKey(cell, valid, second);
+      groupKey(cell, valid, third);
+      if (leads)
+        for (int k = 0; k < 4; k++) {
+          atomicAdd(moments[cell * 3][k], first[k]);
+          atomicAdd(moments[cell * 3 + 1][k], second[k]);
+          atomicAdd(moments[cell * 3 + 2][k], third[k]);
+        }
+    }
+#endif
     return;
   }
   if (id >= grid.x * grid.y * grid.z)
@@ -637,6 +658,10 @@ void main() {
     if (samplesPerCell > 8)
       accumulators[id] = ivec4(0);
     pressure[id] = vec4(0);
+#ifdef FILL_TANK
+    for (int k = 0; k < 3; k++)
+      moments[id * 3 + k] = ivec4(0);
+#endif
   } else if (pass == 16) {
     accumulators[id] = ivec4(0);
   } else if (pass == 7) {

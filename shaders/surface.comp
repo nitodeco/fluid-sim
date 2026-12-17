@@ -98,6 +98,9 @@ float slope(ivec2 pos, ivec2 offset, float center) {
   return abs(left) < abs(right) ? left : right;
 }
 #include "optics.glsl"
+#ifdef FILL_TANK
+#include "anisotropy.glsl"
+#endif
 
 #include "landscape.glsl"
 vec3 colorAt(ivec2 pos) { return unpackUnorm4x8(shaded[indexOf(pos)]).rgb; }
@@ -188,6 +191,10 @@ void main() {
   float focal = focalLength();
   vec2 center = 0.5 * vec2(screen);
 #ifdef FILL_TANK
+  if (pass == 12) {
+    buildKernel(id);
+    return;
+  }
   if (pass == 10) {
     // Bubble parcels. Submerged parcels add optical depth from their
     // extinction cross-section, twice the geometric area for bubbles much
@@ -333,6 +340,12 @@ void main() {
                 radiusMeters * focal / (cellMeters * depth) *
                     (1 - smoothstep(0.16, 0.24, age)));
     }
+#ifdef FILL_TANK
+    if (splatEllipsoid(visible.position.xyz, worldRadius,
+                       uint(float(foamMask) * froth), eye, right, up, back,
+                       focal, center))
+      return;
+#endif
     float radius = worldRadius * focal / z;
     uint foam = uint(float(foamMask) * froth);
     ivec2 low = max(ivec2(ceil(point - radius - 0.5)), ivec2(0));

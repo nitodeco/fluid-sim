@@ -755,7 +755,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16),
         allocate(*device, gpu, fill ? count * 4 * sizeof(uint32_t) : 16),
         allocate(*device, gpu,
-                 sizeof(BubbleLedger) + (fill ? bubbleSlots * 32 : 0))};
+                 sizeof(BubbleLedger) + (fill ? bubbleSlots * 32 : 0)),
+        allocate(*device, gpu, fill ? cellCount * 48 : 16),
+        allocate(*device, gpu, fill ? cellCount * 16 : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
@@ -1445,6 +1447,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         if (fill) {
           settings.terrainStride = consumedSinceSort;
           consumedSinceSort += settings.emissionBatch;
+          settings.calm = substep == substepCount - 1;
         }
         dispatch(6, settings.grid[3]);
         if (lab)
@@ -1490,6 +1493,8 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           if (pass == 2)
             items = std::max(items, lightRays);
           dispatch(pass, items);
+          if (fill && pass == 0)
+            dispatch(12, cellCount);
           if (lab && pass == 1)
             dispatch(9, mistSlots);
           if (fill && pass == 1)
