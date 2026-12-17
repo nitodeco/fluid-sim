@@ -168,8 +168,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
            DeviceMemory surface, std::string_view mode,
            const Settings &settings) {
   const int count = settings.grid[3];
-  auto particles =
-      static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  const void *particles = device.mapMemory(memory, 0, VK_WHOLE_SIZE);
   const bool isOil = mode == "--oil", settled = mode == "--settle";
   int foam = 0, spray = 0;
   float maxSprayRadius = 0;
@@ -221,7 +220,8 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
     dark += green < 100;
   }
   const std::string prefix =
-      settings.packed() ? std::to_string(settings.samplesPerCell / 80) + "x-"
+      settings.samplesPerCell >= 160
+          ? std::to_string(settings.samplesPerCell / 80) + "x-"
       : settings.samplesPerCell == 8 ? "light-"
                                      : "";
   std::ofstream output(prefix + (settings.scene == Scene::River ? "river.ppm"
@@ -260,11 +260,14 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
 Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
           float gate) {
   Settings settings;
+  if (samples == 0)
+    samples = scene == Scene::Tank ? 100 : scene == Scene::River ? 160 : 120;
   const bool dense = samples > 8;
   settings.samplesPerCell = samples;
   settings.raysPerAxis = samples == 8000  ? 80
                          : samples == 800 ? 26
                          : samples == 160 ? 12
+                         : samples > 80   ? 10
                                           : 8;
   settings.texelsPerAxis = std::min(settings.raysPerAxis / 2, 16);
   settings.scene = scene;
@@ -278,9 +281,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     settings.elevation = 0.93f;
   }
   const int cellCount = settings.cells();
-  const int count =
-      (valley ? (scene == Scene::Dam ? 7040 : 6264) * 8 : baseCount) *
-      (samples / 8);
+  const int volumeCells =
+      valley ? (scene == Scene::Dam ? 7040 : 6264) : baseCount / 8;
+  const int count = volumeCells * samples;
   Scene nextScene = scene;
   bool initialize = valley || settings.packed();
   Settings cachedView;
@@ -655,7 +658,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                         (settings.angle != cachedView.angle ||
                          settings.elevation != cachedView.elevation ||
                          settings.zoom != cachedView.zoom);
-    settings.terrainStride = moving ? 3 : 1;
+    settings.terrainStride = moving ? 4 : 1;
     const bool refreshTerrain =
         valley && (moving || cachedView.scene != scene ||
                    cachedView.terrainStride != settings.terrainStride);
@@ -715,10 +718,10 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
       cmd.end();
       queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), fence);
     }
-    if (!window && !valley && dense && mode == "--settle" && steps == 336) {
+    if (!window && !valley && mode == "--settle" && steps == 336) {
       queue.waitIdle();
-      auto particles = static_cast<const Particle *>(
-          device->mapMemory(*buffers[0].memory, 0, VK_WHOLE_SIZE));
+      const void *particles =
+          device->mapMemory(*buffers[0].memory, 0, VK_WHOLE_SIZE);
       int pinned = 0;
       for (int i = 0; i < count; i++)
         pinned += readParticle(particles, i, settings.packed()).position[1] >
@@ -781,12 +784,22 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
   return nextScene;
 }
 int main(int argc, char **argv) try {
-  int samples = 80;
+  int samples = 0;
   Scene scene = Scene::Tank;
   float gate = 0;
   std::string_view mode;
   for (int i = 1; i < argc; i++) {
     const std::string_view arg = argv[i];
+    if (arg == "--help") {
+      std::cout
+          << "fluid [--tank | --river | --dam] [--gate 0..100]\n"
+             "  Default particles per cell: tank 100, river 160, dam 120.\n"
+             "  --light 8, --dense 80, --fine 160, --high 800, --ultra 8000.\n"
+             "  High and ultra prioritize density over frame rate.\n"
+             "  --sample renders three frames offscreen. --benchmark renders "
+             "thirty.\n";
+      return 0;
+    }
     if (arg == "--river")
       scene = Scene::River;
     else if (arg == "--tank")

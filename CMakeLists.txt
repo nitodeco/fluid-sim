@@ -32,7 +32,9 @@ add_test(NAME river_flow COMMAND fluid --river --settle)
 add_test(NAME dam_closed COMMAND fluid --dam --benchmark)
 add_test(NAME dam_partial COMMAND fluid --light --dam --gate 25 --benchmark)
 add_test(NAME gate_cycle COMMAND fluid --gate-cycle)
-set(fluid_tests dam_break oil settle light_water light_oil light_settle
+add_test(NAME high_tank COMMAND fluid --high --sample)
+add_test(NAME ultra_river COMMAND fluid --ultra --river --sample)
+set(fluid_tests high_tank ultra_river dam_break oil settle light_water light_oil light_settle
   river_flow dam_closed dam_partial gate_cycle)
 set_tests_properties(dam_closed gate_cycle PROPERTIES RESOURCE_LOCK dam_image)
 if(APPLE)

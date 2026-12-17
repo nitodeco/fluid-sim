@@ -222,10 +222,11 @@ void main() {
     if (scene != 0)
       seedValley(id, false);
     else {
-      ivec3 spacing =
-          samplesPerCell == 8000
-              ? ivec3(20)
-              : (samplesPerCell == 800 ? ivec3(10, 10, 8) : ivec3(5, 4, 8));
+      ivec3 spacing = samplesPerCell == 8000  ? ivec3(20)
+                      : samplesPerCell == 800 ? ivec3(10, 10, 8)
+                      : samplesPerCell == 120
+                          ? ivec3(5, 6, 4)
+                          : ivec3(5, 4, samplesPerCell / 20);
       ivec3 size = ivec3(20, 65, 28) * spacing / ivec3(1, 2, 1);
       ivec3 index =
           ivec3(id % size.x, id / size.x % size.y, id / (size.x * size.y));
