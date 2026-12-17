@@ -36,6 +36,11 @@ struct Settings {
   float mouseX = 0, mouseY = 0, force = 0, zoom = 1;
   int samplesPerCell = 8;
 };
+struct GridCell {
+  int32_t momentum[4], weights[4];
+  float initial[4], velocity[4];
+};
+static_assert(sizeof(GridCell) == 64);
 struct Particle {
   float position[4], velocity[4];
 };
@@ -79,7 +84,12 @@ UniquePipeline loadPipeline(Device device, PipelineLayout layout,
           {{}, {{}, ShaderStageFlagBits::eCompute, *shader, "main"}, layout})
       .value;
 }
-void reset(Device device, DeviceMemory memory, bool dense) {
+void reset(Device device, DeviceMemory memory, DeviceMemory gridMemory,
+           bool dense) {
+  auto cells =
+      static_cast<GridCell *>(device.mapMemory(gridMemory, 0, VK_WHOLE_SIZE));
+  std::fill_n(cells, cellCount, GridCell{});
+  device.unmapMemory(gridMemory);
   auto particles =
       static_cast<Particle *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
   std::mt19937 engine(42);
@@ -101,6 +111,25 @@ void reset(Device device, DeviceMemory memory, bool dense) {
                               {}};
       }
   device.unmapMemory(memory);
+}
+void checkPressure(Device device, DeviceMemory memory) {
+  auto cells =
+      static_cast<const GridCell *>(device.mapMemory(memory, 0, VK_WHOLE_SIZE));
+  double squaredError = 0;
+  int activeCells = 0;
+  for (int id = 0; id < cellCount; id++) {
+    if (cells[id].weights[3] == 0)
+      continue;
+    double residual = cells[id].velocity[3];
+    squaredError += residual * residual;
+    activeCells++;
+  }
+  device.unmapMemory(memory);
+  const double rms = std::sqrt(squaredError / activeCells);
+  std::cout << "Pressure residual RMS " << rms << " /s\n";
+  constexpr double maxResidualPerSecond = 2.0;
+  if (!std::isfinite(rms) || rms > maxResidualPerSecond)
+    throw std::runtime_error("Invalid pressure residual");
 }
 void check(Device device, DeviceMemory memory, DeviceMemory image,
            DeviceMemory surface, std::string_view mode, int count) {
@@ -279,7 +308,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
   int pixelCount = settings.screen[0] * settings.screen[1];
   std::array buffers = {
       allocate(*device, gpu, count * sizeof(Particle)),
-      allocate(*device, gpu, cellCount * 64),
+      allocate(*device, gpu, cellCount * sizeof(GridCell)),
       allocate(*device, gpu, pixelCount * 24),
       allocate(*device, gpu, pixelCount * 4),
       allocate(*device, gpu, cellCount * 16),
@@ -322,7 +351,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
   std::vector<UniqueSemaphore> finished;
   for (size_t i = 0; i < images.size(); i++)
     finished.push_back(device->createSemaphoreUnique({}));
-  reset(*device, *buffers[0].memory, dense);
+  reset(*device, *buffers[0].memory, *buffers[1].memory, dense);
   bool paused = false;
   auto start = std::chrono::steady_clock::now();
   int steps = 0;
@@ -375,7 +404,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
       spaceHeld = spaceDown;
       if (glfwGetKey(window, GLFW_KEY_R)) {
         queue.waitIdle();
-        reset(*device, *buffers[0].memory, dense);
+        reset(*device, *buffers[0].memory, *buffers[1].memory, dense);
       }
       settings.angle += 1.4f * cameraStep *
                         (glfwGetKey(window, GLFW_KEY_RIGHT) -
@@ -564,6 +593,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
               << steps * settings.dt / elapsed << "x real time\n";
   }
   if (!window) {
+    checkPressure(*device, *buffers[1].memory);
     check(*device, *buffers[0].memory, *buffers[3].memory, *buffers[2].memory,
           mode, count);
   }

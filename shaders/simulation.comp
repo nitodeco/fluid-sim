@@ -106,8 +106,8 @@ void transfer(int id, bool scatter) {
   }
   particles[id].position.w =
       spray ? 0.115 : (exposed ? (samplesPerCell > 8 ? 0.31 : 0.57) : 0.0);
-  if (samplesPerCell > 8 && pos.y < 2.0)
-    velocity.xz *= mix(0.91, 1.0, fract(pos.y));
+  if (pos.y < 2.0)
+    velocity.xz *= mix(0.82, 1.0, fract(pos.y));
   if (samplesPerCell > 8 && !outer && occupancy > 64)
     particles[id].position.w = 0;
   pos += velocity * dt;
@@ -231,23 +231,35 @@ void main() {
       interior = interior && fillAt(pos + axes[axis]) > 0 &&
                  fillAt(pos - axes[axis]) > 0;
     }
-    float excess = 8.0 * cells[id].weights.w / samplesPerCell - 8.0;
+    // Sparse surface cells can expand but must not pull fluid out of the air.
+    float relativeDensity = float(cells[id].weights.w) / samplesPerCell;
+    float excess = clamp(relativeDensity - 1.0, interior ? -0.5 : 0.0, 0.5);
+    float compression = samplesPerCell > 8 ? 0.48 : 0.35;
+    float expansion = samplesPerCell > 8 ? 0.16 : 0.48;
     pressure[id].z =
         divergence -
-        (samplesPerCell > 8 ? 0.56 : 0.35) *
-            (max(0, excess) +
-             (interior ? (samplesPerCell > 8 ? 0.0 : 0.39) * min(0, excess)
-                       : 0.0));
+        8.0 * compression * (max(0, excess) + expansion * min(0, excess));
+    // Dampen the previous solve as the free surface changes cells.
+    const float historyWeight = 0.4;
+    pressure[id].x = historyWeight * cells[id].initial.w;
     pressure[id].w = 1.0 / count;
   } else if (pass == 5) {
+    // Check the seven-point pressure equation before dense transfer reuses its
+    // buffer.
+    float residual = pressure[id].z;
     vec3 velocity = cells[id].velocity.xyz;
     for (int axis = 0; axis < 3; axis++) {
       int lower = indexOf(pos - axes[axis]);
+      int upper = indexOf(pos + axes[axis]);
+      residual -= pressure[lower].x + pressure[upper].x;
       velocity[axis] -= pressure[id].x - pressure[lower].x;
     }
     for (int axis = 0; axis < 3; axis++)
       if (wall(pos, axis))
         velocity[axis] = 0;
     cells[id].velocity.xyz = velocity;
+    cells[id].initial.w = pressure[id].x;
+    cells[id].velocity.w =
+        liquid(id) ? residual + pressure[id].x / pressure[id].w : 0;
   }
 }
