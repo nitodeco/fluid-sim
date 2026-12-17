@@ -18,7 +18,7 @@ constexpr int nx = 60, ny = 40, nz = 30;
 constexpr int damWidth = 40, damHeight = 65, damDepth = 2 * (nz - 2);
 constexpr int baseCount = damWidth * damHeight * damDepth;
 constexpr float cellMeters = 0.08f;
-constexpr int pressureIterations = 10;
+constexpr int pressureIterations = 16;
 static_assert(nx % 2 == 0);
 
 enum class Scene { Tank, River, Dam, Bay };

@@ -13,9 +13,16 @@ void main() {
   int id = 2 * halfId + ((row % grid.y + row / grid.y + pass) & 1);
   if (id >= grid.x * grid.y * grid.z || pressure[id].w == 0)
     return;
-  float sum = pressure[id - 1].x + pressure[id + 1].x +
-              pressure[id - grid.x].x + pressure[id + grid.x].x +
-              pressure[id - plane].x + pressure[id + plane].x;
+  int blocked = int(pressure[id].y);
+  float sum = 0;
+  for (int axis = 0; axis < 3; ++axis) {
+    int stride = axis == 0 ? 1 : axis == 1 ? grid.x : plane;
+    if ((blocked & 1) == 0)
+      sum += pressure[id - stride].x;
+    if ((blocked & 2) == 0)
+      sum += pressure[id + stride].x;
+    blocked >>= 2;
+  }
   float target = (sum - pressure[id].z) * pressure[id].w;
   float updated = pressure[id].x + 1.65 * (target - pressure[id].x);
   // A ceiling can push the fluid down but cannot hold it up by suction.

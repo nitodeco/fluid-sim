@@ -431,13 +431,15 @@ void main() {
     cells[id].velocity.xyz = velocity;
   } else if (pass == 3 && liquid(id)) {
     float divergence = 0, count = 0;
-    int mask = 0, emptyNeighbors = 0;
+    int mask = 0, emptyNeighbors = 0, blocked = 0;
     bool interior = true;
     for (int axis = 0; axis < 3; axis++) {
       ivec3 next = pos + axes[axis];
       int upper = indexOf(next), lower = indexOf(pos - axes[axis]);
       divergence += cells[upper].velocity[axis] - cells[id].velocity[axis];
-      count += float(!wall(next, axis)) + float(!wall(pos, axis));
+      bool high = wall(next, axis), low = wall(pos, axis);
+      blocked |= (int(high) * 2 + int(low)) << (axis * 2);
+      count += float(!high) + float(!low);
       emptyNeighbors += int(!liquid(upper)) + int(!liquid(lower));
       mask |= int(!coversFace(upper)) << (axis * 2);
       mask |= int(!coversFace(lower)) << (axis * 2 + 1);
@@ -450,6 +452,7 @@ void main() {
     float excess = clamp(relativeDensity - 1.0, interior ? -0.5 : 0.0, 0.5);
     float compression = samplesPerCell > 8 ? 0.48 : 0.35;
     float expansion = samplesPerCell > 8 ? 0.16 : 0.48;
+    pressure[id].y = float(blocked);
     pressure[id].z =
         divergence -
         8.0 * compression * (max(0, excess) + expansion * min(0, excess));
@@ -465,7 +468,11 @@ void main() {
     for (int axis = 0; axis < 3; axis++) {
       int lower = indexOf(pos - axes[axis]);
       int upper = indexOf(pos + axes[axis]);
-      residual -= pressure[lower].x + pressure[upper].x;
+      int flags = int(pressure[id].y) >> (2 * axis);
+      if ((flags & 1) == 0)
+        residual -= pressure[lower].x;
+      if ((flags & 2) == 0)
+        residual -= pressure[upper].x;
       velocity[axis] -= pressure[id].x - pressure[lower].x;
     }
     for (int axis = 0; axis < 3; axis++)
