@@ -108,8 +108,9 @@ void transfer(int id, bool scatter) {
                          max(breaking,
                              spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
-  particles[id].position.w =
-      spray ? 0.115 : ((exposed || outer) ? surfaceRadius() : 0.0);
+  particles[id].position.w = spray
+                                 ? 0.0025 / cellMeters
+                                 : ((exposed || outer) ? surfaceRadius() : 0.0);
   if (pos.y < 2.0)
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
   if (samplesPerCell > 8 && !outer && occupancy > 64)

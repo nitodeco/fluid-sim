@@ -35,6 +35,7 @@ struct Settings {
   Material material = water;
   float mouseX = 0, mouseY = 0, force = 0, zoom = 1;
   int samplesPerCell = 8;
+  float simulationSeconds = 0;
 };
 struct GridCell {
   int32_t momentum[4], weights[4];
@@ -198,7 +199,7 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
             << visible << " foam " << foam << " spray " << spray << "\n";
   if (!output || visible < 10000 || bright < 1000 || dark < 1000)
     throw std::runtime_error("Missing surface image");
-  if (maxSprayRadius > 0.12f)
+  if (2 * maxSprayRadius * cellMeters > 0.00501f)
     throw std::runtime_error("Oversized spray");
   if (settled) {
     constexpr double restVolume = baseCount / 8.0;
@@ -518,6 +519,7 @@ void run(GLFWwindow *window, std::string_view mode, bool dense) {
       dispatch(6, count);
       steps++;
     }
+    settings.simulationSeconds = steps * settings.dt;
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
     for (int pass = 0; pass < 8; pass++) {

@@ -17,6 +17,7 @@ layout(push_constant) uniform Settings {
   vec2 mouse;
   float force, zoom;
   int samplesPerCell;
+  float simulationSeconds;
 };
 
 mat3 cameraBasis() {

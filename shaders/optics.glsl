@@ -176,14 +176,7 @@ vec3 outgoing(vec3 p, vec3 ray, vec3 outward) {
   vec3 through = refract(ray, -outward, refractiveIndex);
   return mix(environment(p, through), reflected, reflectance);
 }
-vec3 transmit(vec3 entry, vec3 ray, vec3 normal, bool detached) {
-  if (detached) {
-    // The second intersection of a sphere follows directly from its entry
-    // normal.
-    vec3 outward = reflect(normal, ray);
-    vec3 exitRay = refract(ray, -outward, refractiveIndex);
-    return environment(entry, exitRay);
-  }
+vec3 transmit(vec3 entry, vec3 ray, vec3 normal) {
   vec3 p = clamp(entry, vec3(1.001), vec3(grid.xyz) - 1.001);
   vec3 plane = mix(vec3(1), vec3(grid.xyz) - 1, greaterThan(ray, vec3(0)));
   vec3 travel = abs(plane - p) / max(abs(ray), vec3(0.00001));
