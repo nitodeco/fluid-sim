@@ -249,6 +249,16 @@ void main() {
     }
     return;
   }
+  if (pass == 8) {
+    ivec2 size = terrainSize();
+    if (id < size.x * size.y) {
+      vec2 uv =
+          ((vec2(id % size.x, id / size.x) + 0.5) * terrainStride - center) /
+          focal;
+      terrainPixels[id] = landscape(eye, right * uv.x - up * uv.y - back);
+    }
+    return;
+  }
   if (id >= screen.x * screen.y)
     return;
   ivec2 pos = ivec2(id % screen.x, id / screen.x);
@@ -277,13 +287,10 @@ void main() {
     vec3 ray = normalize(direction);
     float z = pixels[id].surface.x;
     vec3 color;
-    vec2 backdrop = vec2(farPlane, 0);
-    if (scene != 0) {
-      if (refreshLandscape != 0)
-        terrainPixels[id] = landscape(eye, direction);
-      backdrop = terrainPixels[id];
-    }
-    if (z < min(farPlane - 1, backdrop.x)) {
+    vec4 backdrop = vec4(0, 0, 0, farPlane);
+    if (scene != 0)
+      backdrop = backdropAt(pos, eye, direction);
+    if (z < min(farPlane - 1, backdrop.w)) {
       vec3 world = eye + direction * z;
       vec2 gradient =
           vec2(slope(pos, ivec2(1, 0), z), slope(pos, ivec2(0, 1), z));
@@ -322,11 +329,10 @@ void main() {
         color = mix(color, foamLight(world, normal, detail), 0.68 * coverage);
       }
     } else
-      color = scene == 0 ? environment(eye, ray)
-                         : unpackUnorm4x8(floatBitsToUint(backdrop.y)).rgb;
+      color = scene == 0 ? environment(eye, ray) : backdrop.rgb;
     uint spray = pixels[id].spray;
     if (spray != 0xffffffffu &&
-        uintBitsToFloat(spray & 0xffffff00u) < min(z, backdrop.x)) {
+        uintBitsToFloat(spray & 0xffffff00u) < min(z, backdrop.w)) {
       float coverage = 1 - float(spray & 255u) / 255;
       color = mix(color, vec3(1.45, 1.74, 1.92), coverage);
     }

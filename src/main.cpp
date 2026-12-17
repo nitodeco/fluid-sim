@@ -39,7 +39,7 @@ struct Settings {
   float simulationSeconds = 0;
   Scene scene = Scene::Tank;
   float gateOpen = 0;
-  int refreshLandscape = 1;
+  int terrainStride = 1;
   int cells() const { return grid[0] * grid[1] * grid[2]; }
 };
 struct GridCell {
@@ -598,15 +598,22 @@ Scene run(GLFWwindow *window, std::string_view mode, bool dense, Scene scene,
       steps++;
     }
     settings.simulationSeconds = steps * settings.dt;
-    settings.refreshLandscape =
-        valley &&
-        (cachedView.scene != scene || settings.angle != cachedView.angle ||
-         settings.elevation != cachedView.elevation ||
-         settings.zoom != cachedView.zoom ||
-         settings.gateOpen != cachedView.gateOpen);
+    const bool moving = valley && cachedView.scene == scene &&
+                        (settings.angle != cachedView.angle ||
+                         settings.elevation != cachedView.elevation ||
+                         settings.zoom != cachedView.zoom);
+    settings.terrainStride = moving ? 3 : 1;
+    const bool refreshTerrain =
+        valley && (moving || cachedView.scene != scene ||
+                   cachedView.terrainStride != settings.terrainStride);
     cachedView = settings;
     measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+    if (refreshTerrain) {
+      int stride = settings.terrainStride;
+      dispatch(8, ((settings.screen[0] + stride - 1) / stride) *
+                      ((settings.screen[1] + stride - 1) / stride));
+    }
     for (int pass = 0; pass < 8; pass++) {
       dispatch(pass, pass == 1 ? count : pixelCount);
       if (breakdown && (pass == 1 || pass == 5)) {

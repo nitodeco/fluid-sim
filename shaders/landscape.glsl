@@ -81,6 +81,11 @@ void concrete(vec3 eye, vec3 direction, vec3 low, vec3 high, vec3 material,
            keyRadiance * max(0, dot(normal, keyDirection)));
 }
 void drawDam(vec3 eye, vec3 direction, inout float depth, inout vec3 color) {
+  vec3 boxNormal;
+  vec2 bounds =
+      interval(eye, direction, vec3(45, 0, 1), vec3(49, 41, 39), boxNormal);
+  if (bounds.x > bounds.y || bounds.x > depth)
+    return;
   vec3 cement = vec3(0.51, 0.49, 0.43), steel = vec3(0.075, 0.105, 0.135),
        paint = vec3(0.85, 0.19, 0.025);
   float lift = sill + gateOpen * gateLift;
@@ -172,12 +177,33 @@ vec2 landscape(vec3 eye, vec3 direction) {
       t += clamp(gap * 0.36, 0.18, 4);
     }
   }
-  footbridge(eye, direction, depth, color);
-  if (scene == damScene)
-    drawDam(eye, direction, depth, color);
+
   return vec2(depth, uintBitsToFloat(packUnorm4x8(vec4(color, 0))));
 }
 
+ivec2 terrainSize() { return (screen + terrainStride - 1) / terrainStride; }
+vec4 terrainSample(ivec2 pixel) {
+  ivec2 size = terrainSize();
+  pixel = clamp(pixel, ivec2(0), size - 1);
+  vec2 packed = terrainPixels[pixel.y * size.x + pixel.x];
+  return vec4(unpackUnorm4x8(floatBitsToUint(packed.y)).rgb, packed.x);
+}
+vec4 backdropAt(ivec2 pos, vec3 eye, vec3 direction) {
+  vec2 coord = (vec2(pos) + 0.5) / terrainStride - 0.5;
+  ivec2 base = ivec2(floor(coord));
+  vec4 result = terrainSample(base);
+  if (terrainStride != 1) {
+    vec2 f = fract(coord);
+    result = mix(
+        mix(result, terrainSample(base + ivec2(1, 0)), f.x),
+        mix(terrainSample(base + ivec2(0, 1)), terrainSample(base + 1), f.x),
+        f.y);
+  }
+  footbridge(eye, direction, result.w, result.rgb);
+  if (scene == damScene)
+    drawDam(eye, direction, result.w, result.rgb);
+  return result;
+}
 vec3 streamLight(vec3 p, vec3 normal, vec3 ray, float foam) {
   vec3 refracted = refract(ray, normal, 1 / refractiveIndex);
   float path = clamp((p.y - bed(p.xz)) / max(0.25, -refracted.y), 0.0, 18.0);
