@@ -46,15 +46,35 @@ vec2 filterDepth(ivec2 pos, bool vertical) {
   vec2 center = depthAt(pos, vertical);
   if (center.x == farPlane || (pixels[indexOf(pos)].depth & sprayFlag) != 0)
     return center;
-  vec2 sum = vec2(0);
-  float total = 0;
-  for (int step = -8; step <= 8; step++) {
-    vec2 sampleZ =
-        depthAt(pos + (vertical ? ivec2(0, step) : ivec2(step, 0)), vertical);
-    float diff = sampleZ.x - center.x;
-    float weight = exp(-0.035 * step * step - 0.28 * diff * diff);
-    sum += sampleZ * weight;
-    total += weight;
+  // Truong & Yuksel (2018), separable narrow-range filter with symmetric
+  // rejection.
+  float radius = surfaceRadius();
+  float sigma = clamp(0.7 * radius * focalLength() / center.x, 1.0, 6.0);
+  int extent = int(ceil(2.5 * sigma));
+  float delta = 10 * radius;
+  float nearLimit = center.x - delta, farLimit = center.x + delta;
+  vec2 sum = center;
+  float total = 1;
+  for (int step = 1; step <= extent; step++) {
+    ivec2 offset = vertical ? ivec2(0, step) : ivec2(step, 0);
+    vec2 left = depthAt(pos - offset, vertical),
+         right = depthAt(pos + offset, vertical);
+    if (max(left.x, right.x) > farLimit)
+      continue;
+    bool leftHidden = left.x < nearLimit, rightHidden = right.x < nearLimit;
+    vec2 clampValue = vec2(center.x - radius, center.y);
+    float weight = exp(-0.5 * step * step / (sigma * sigma));
+    sum += weight * ((leftHidden ? clampValue : left) +
+                     (rightHidden ? clampValue : right));
+    total += 2 * weight;
+    if (!leftHidden) {
+      nearLimit = min(nearLimit, left.x - delta);
+      farLimit = max(farLimit, left.x + delta);
+    }
+    if (!rightHidden) {
+      nearLimit = min(nearLimit, right.x - delta);
+      farLimit = max(farLimit, right.x + delta);
+    }
   }
   return sum / total;
 }

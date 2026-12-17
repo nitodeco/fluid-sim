@@ -14,6 +14,10 @@ int indexOf(ivec3 pos) {
   pos = clamp(pos, ivec3(0), grid.xyz - 1);
   return pos.x + grid.x * (pos.y + grid.y * pos.z);
 }
+// A few particles in a neighboring cell do not cover the face visually.
+bool coversFace(int id) {
+  return cells[id].weights.w >= max(1, samplesPerCell * 3 / 20);
+}
 bool liquid(int id) { return cells[id].weights.w > 0; }
 const float scale = 4096.0;
 const float flip = 0.855;
@@ -77,7 +81,7 @@ void transfer(int id, bool scatter) {
   velocity = clamp(velocity, vec3(-92), vec3(92));
   ivec3 cell = ivec3(pos);
   int mask = cells[indexOf(cell)].momentum.x;
-  int neighbors = 6 - bitCount(mask);
+  int emptyNeighbors = cells[indexOf(cell)].momentum.y;
   bool outer = false;
   for (int axis = 0; axis < 3; axis++) {
     float coord = fract(pos[axis]);
@@ -86,8 +90,8 @@ void transfer(int id, bool scatter) {
             ((sides & 2) != 0 && coord < 0.67);
   }
   int occupancy = cells[indexOf(cell)].weights.w;
-  bool exposed = neighbors < 6 || occupancy < samplesPerCell / 3 + 1;
-  bool spray = neighbors <= 2 && occupancy <= samplesPerCell / 3 + 1;
+  bool exposed = emptyNeighbors > 0 || occupancy < samplesPerCell / 3 + 1;
+  bool spray = emptyNeighbors >= 4 && occupancy <= samplesPerCell / 3 + 1;
   vec3 incoming = particles[id].velocity.xyz;
   if (spray)
     velocity = incoming - vec3(0, 9.81 * dt / cellMeters, 0);
@@ -105,7 +109,7 @@ void transfer(int id, bool scatter) {
                              spray ? 0.65 * smoothstep(0.8, 3.0, speed) : 0.0));
   }
   particles[id].position.w =
-      spray ? 0.115 : (exposed ? (samplesPerCell > 8 ? 0.31 : 0.57) : 0.0);
+      spray ? 0.115 : ((exposed || outer) ? surfaceRadius() : 0.0);
   if (pos.y < 2.0)
     velocity.xz *= mix(0.82, 1.0, fract(pos.y));
   if (samplesPerCell > 8 && !outer && occupancy > 64)
@@ -214,23 +218,20 @@ void main() {
     cells[id].velocity.xyz = velocity;
   } else if (pass == 3 && liquid(id)) {
     float divergence = 0, count = 0;
-    for (int axis = 0; axis < 3; axis++) {
-      ivec3 next = pos + axes[axis];
-      divergence +=
-          cells[indexOf(next)].velocity[axis] - cells[id].velocity[axis];
-      count += float(!wall(next, axis)) + float(!wall(pos, axis));
-    }
-    int mask = 0;
-    for (int axis = 0; axis < 3; axis++) {
-      mask |= int(!liquid(indexOf(pos + axes[axis]))) << (axis * 2);
-      mask |= int(!liquid(indexOf(pos - axes[axis]))) << (axis * 2 + 1);
-    }
-    cells[id].momentum.x = mask;
+    int mask = 0, emptyNeighbors = 0;
     bool interior = true;
     for (int axis = 0; axis < 3; axis++) {
-      interior = interior && fillAt(pos + axes[axis]) > 0 &&
-                 fillAt(pos - axes[axis]) > 0;
+      ivec3 next = pos + axes[axis];
+      int upper = indexOf(next), lower = indexOf(pos - axes[axis]);
+      divergence += cells[upper].velocity[axis] - cells[id].velocity[axis];
+      count += float(!wall(next, axis)) + float(!wall(pos, axis));
+      emptyNeighbors += int(!liquid(upper)) + int(!liquid(lower));
+      mask |= int(!coversFace(upper)) << (axis * 2);
+      mask |= int(!coversFace(lower)) << (axis * 2 + 1);
+      interior = interior && (wall(next, axis) || liquid(upper)) &&
+                 (wall(pos, axis) || liquid(lower));
     }
+    cells[id].momentum.xy = ivec2(mask, emptyNeighbors);
     // Sparse surface cells can expand but must not pull fluid out of the air.
     float relativeDensity = float(cells[id].weights.w) / samplesPerCell;
     float excess = clamp(relativeDensity - 1.0, interior ? -0.5 : 0.0, 0.5);

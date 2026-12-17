@@ -29,3 +29,4 @@ vec3 cameraEye(vec3 back) {
   return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) + back * (7.6 / cellMeters);
 }
 float focalLength() { return 1.48 * screen.y * zoom; }
+float surfaceRadius() { return samplesPerCell > 8 ? 0.31 : 0.57; }
