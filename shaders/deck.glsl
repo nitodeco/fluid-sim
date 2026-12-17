@@ -31,6 +31,8 @@ vec3 deckLight(vec2 point, float border, float occlusion) {
           ringRadius);
   float shade = (1 - 0.65 * exp(-contact * contact * 160)) *
                 (0.32 + 0.68 * smoothstep(0.045, 0.135, castDistance));
+  if (scene == fillScene)
+    shade = 1.;
   float lightPool = exp(-0.066 * dot(p, p));
   vec3 lighting = vec3(0.17, 0.22, 0.32) + keyRadiance * lightPool * shade;
   return material * lighting * (1 - occlusion * vec3(0.8, 0.67, 0.48)) *

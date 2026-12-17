@@ -260,6 +260,14 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (falling)
     std::cout << "Sheet velocity at 44 cm drop " << fallSpeed / falling
               << " m/s\n";
+  if (settings.scene == Scene::Fill && settings.simulationSeconds >= .5f &&
+      settings.simulationSeconds <= 2.1f) {
+    const double freeFallSpeed = std::sqrt(.9 * .9 + 2 * 9.81 * .438);
+    if (!falling ||
+        std::abs(fallSpeed / falling - freeFallSpeed) > .2 * freeFallSpeed)
+      throw std::runtime_error(
+          "Waterfall departure from free fall exceeds 20 percent");
+  }
   if (expected >= 0 && live != expected)
     throw std::runtime_error("Particle budget mismatch");
   const auto filled = std::count_if(occupancy.begin(), occupancy.end(),
@@ -1535,16 +1543,20 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
     double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
             .count();
-    std::cout << steps << " steps, " << timings.size() << " frames, "
-              << timings.size() / elapsed << " fps, p95 "
-              << timings[timings.size() * 95 / 100] << " ms, "
-              << (flood ? flood->balance().seconds
-                        : steps * (estuary   ? pontar::dt
-                                   : meander ? basin::yearStep
-                                             : settings.dt)) /
-                     elapsed
-              << (meander && !estuary && !flood ? " model years/s\n"
-                                                : "x real time\n");
+    if (options.steps && (fill || estuary))
+      std::cout << steps << " steps, one rendered frame in " << elapsed
+                << " s\n";
+    else
+      std::cout << steps << " steps, " << timings.size() << " frames, "
+                << timings.size() / elapsed << " fps, p95 "
+                << timings[timings.size() * 95 / 100] << " ms, "
+                << (flood ? flood->balance().seconds
+                          : steps * (estuary   ? pontar::dt
+                                     : meander ? basin::yearStep
+                                               : settings.dt)) /
+                       elapsed
+                << (meander && !estuary && !flood ? " model years/s\n"
+                                                  : "x real time\n");
   }
   if (!window && refuel) {
     auto pixels = static_cast<const unsigned char *>(

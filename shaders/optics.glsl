@@ -144,6 +144,12 @@ vec3 foamLight(vec3 world, vec3 normal, float detail) {
 
 void resolveWall(inout vec3 point, inout vec3 normal, vec3 ray) {
   vec2 plane = mix(vec2(grid.xz) - 1, vec2(1), greaterThan(ray.xz, vec2(0)));
+  if (scene == fillScene) {
+    if (point.x > 44.5 || point.y > 28.)
+      return;
+    if (ray.x < 0.)
+      plane.x = 44.;
+  }
   vec2 incidence = abs(ray.xz);
   vec2 travel =
       (point.xz - plane) * sign(ray.xz) / max(incidence, vec2(0.00001));
@@ -160,6 +166,9 @@ void resolveWall(inout vec3 point, inout vec3 normal, vec3 ray) {
   if (contact.y >= grid.y - 1 || contact.y < 1 ||
       any(lessThan(contact.xz, vec2(0.999))) ||
       any(greaterThan(contact.xz, vec2(grid.xz) - 0.999)))
+    return;
+  if (scene == fillScene && (contact.y > 28. || contact.x > 44.01 ||
+                             (contact.x > 43.99 && bore(contact) < 0.)))
     return;
   vec3 inside = contact - 0.5 * wall;
   float submerged = smoothstep(
