@@ -116,7 +116,8 @@ void check(Device device, DeviceMemory memory, DeviceMemory image,
   if (meanX < 12 || meanY > 12 || visible < 10000 || !output)
     throw std::runtime_error("Dam break check failed");
 }
-void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
+void run(GLFWwindow *window, bool smoke = false, bool profile = false,
+         bool breakdown = false) {
   std::vector<const char *> extensions = {
       VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
   if (window) {
@@ -238,6 +239,8 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
   auto previous = start;
   double accumulated = 0;
   std::vector<double> timings;
+  std::array<double, 4> cost{};
+
   const bool timed = profile || !window;
   const int frameLimit = profile ? 180 : 30;
   while (window ? !glfwWindowShouldClose(window) && (!smoke || steps < 12) &&
@@ -272,6 +275,22 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
     cmd.begin(CommandBufferBeginInfo{});
     cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0, set,
                            {});
+    auto splitStart = frameStart;
+    auto measure = [&](int section) {
+      if (!breakdown)
+        return;
+      cmd.end();
+      queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), nullptr);
+      queue.waitIdle();
+      auto splitEnd = std::chrono::steady_clock::now();
+      cost[section] +=
+          std::chrono::duration<double, std::milli>(splitEnd - splitStart)
+              .count();
+      splitStart = splitEnd;
+      cmd.begin(CommandBufferBeginInfo{});
+      cmd.bindDescriptorSets(PipelineBindPoint::eCompute, *pipelineLayout, 0,
+                             set, {});
+    };
     auto compute = PipelineStageFlagBits::eComputeShader;
     auto transfer = PipelineStageFlagBits::eTransfer;
     auto dispatch = [&](int pass, int items) {
@@ -311,9 +330,15 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
       dispatch(6, count);
       steps++;
     }
+    measure(0);
     cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
-    for (int pass = 0; pass < 5; pass++)
+    for (int pass = 0; pass < 5; pass++) {
       dispatch(pass, pass == 1 ? count : pixelCount);
+      if (breakdown && (pass == 1 || pass == 3)) {
+        measure(pass == 1 ? 1 : 2);
+        cmd.bindPipeline(PipelineBindPoint::eCompute, *rendering);
+      }
+    }
     cmd.pipelineBarrier(compute, transfer | PipelineStageFlagBits::eHost, {},
                         MemoryBarrier(AccessFlagBits::eShaderWrite,
                                       AccessFlagBits::eTransferRead |
@@ -352,12 +377,23 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
       queue.submit(SubmitInfo(0, nullptr, nullptr, 1, &cmd), nullptr);
     }
     queue.waitIdle();
+    if (breakdown)
+      cost[3] += std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - splitStart)
+                     .count();
     if (timed)
       timings.push_back(std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - frameStart)
                             .count());
   }
   if (timed && !timings.empty()) {
+    if (breakdown) {
+      std::cout << "Split submissions (ms incl. synchronization): physics, "
+                   "splat, filter, shading:";
+      for (double duration : cost)
+        std::cout << " " << duration / timings.size();
+      std::cout << "\n";
+    }
     std::sort(timings.begin(), timings.end());
     double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
@@ -372,6 +408,10 @@ void run(GLFWwindow *window, bool smoke = false, bool profile = false) {
   }
 }
 int main(int argc, char **argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--breakdown") {
+    run(nullptr, false, false, true);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--benchmark") {
     run(nullptr);
     return 0;
