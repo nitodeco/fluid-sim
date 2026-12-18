@@ -19,7 +19,7 @@ clang-format --dry-run --Werror src/*.cpp shaders/*.comp shaders/*.glsl
 git diff --check
 ```
 
-CI builds the project, validates every shader with `spirv-val`, checks formatting and runs `fluid --help`. It cannot run the GPU tests, so include your local CTest result in the pull request.
+CI builds the project on Linux with GCC (Debian trixie), so it also catches code that only Apple Clang accepts. It validates every shader with `spirv-val`, checks formatting and runs `fluid --help`. It cannot run the GPU tests, so include your local CTest result in the pull request.
 
 ## What to include
 

@@ -6,16 +6,24 @@ permissions:
   contents: read
 
 jobs:
-  macos:
-    runs-on: macos-latest
+  format:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check formatting
         run: pipx run --spec clang-format==23.1.5 clang-format --dry-run --Werror src/*.cpp shaders/*.comp shaders/*.glsl
+
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build dependencies
-        run: brew install cmake ninja glfw vulkan-headers vulkan-loader molten-vk shaderc spirv-tools
+        run: apt-get update && apt-get install -y --no-install-recommends cmake ninja-build g++ libglfw3-dev libvulkan-dev glslc spirv-tools
       - name: Configure
         run: cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build and validate shaders
