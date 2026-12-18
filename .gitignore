@@ -1,5 +1,3 @@
 /build/
 /*.ppm
 /.DS_Store
-
-__pycache__/

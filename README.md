@@ -1,8 +1,10 @@
 # Fluid Sim
 
-An interactive C++23 fluid simulator that uses Vulkan compute shaders for water physics and rendering. Drive a turbine with a water jet, release a dam or drop a cage into a tank.
+An interactive C++23 fluid simulator for macOS that uses Vulkan compute shaders for water physics and rendering. Fill a glass tank from a waterfall until it drains through a pipe, drive a turbine with a water jet, release a dam or drop a cage into a tank.
 
-![Four simulation frames, including the turbine, tank release and split pipe with its front wall cut away](docs/scenes.jpg)
+![A waterfall plunges into a glass tank, entraining a bubble plume, while water drains through a pipe on the far side](docs/glass-tank.gif)
+
+The project targets macOS on Apple Silicon. It is a simulation and rendering experiment, not a library or an engineering tool. Other platforms and GPUs are untested.
 
 ## Build on macOS
 
@@ -15,16 +17,18 @@ brew install cmake ninja glfw vulkan-headers vulkan-loader molten-vk \
   shaderc spirv-tools vulkan-validationlayers
 cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release
-./build/release/fluid --turbine
+./build/release/fluid --fill
 ```
 
-Press **Space** to pause, **R** to restart, and **Esc** to quit. Run `./build/release/fluid` without arguments to start in the tank.
+Press **Space** to pause, **R** to restart, and **Esc** to quit. Run `./build/release/fluid` without arguments to start in the collapsing tank.
 
 The build requires CMake 3.24+, a C++23 compiler and standard library with `std::format`, GLFW 3.4+, Vulkan headers including Vulkan-Hpp, a Vulkan loader, `glslc` and `spirv-val`. CMake compiles and validates the shaders. The executable loads them from the configured build directory, so rebuild after moving the checkout.
 
 Runtime requires a Vulkan 1.2 driver with compute subgroup arithmetic, ballot and shuffle support. MoltenVK provides Vulkan over Metal on macOS. Other platforms are unverified. Offscreen rendering tests also need a Vulkan device.
 
 ## Scenes
+
+![Four simulation frames: the turbine, the split pipe with its front wall cut away, the waterfall and the dam with a partly open gate](docs/scenes.jpg)
 
 Switch scenes with the function keys or pass one scene flag at launch. On some Mac keyboards, hold **Fn** while pressing a function key.
 
@@ -75,7 +79,7 @@ Surface particles render as anisotropic ellipsoids (Yu & Turk 2013) shaped by th
 
 ## Choosing a resolution
 
-Start with the scene default. For the 3D scenes, the presets set the initial particle budget per occupied cell. The pressure grid stays fixed at **8 cm per cell**. More particles improve surface sampling while pressure and small obstacles remain limited by the grid.
+Start with the scene default. The presets set the initial particle budget per occupied cell. The pressure grid stays fixed at **8 cm per cell**, or **6 cm** in the glass tank. More particles improve surface sampling while pressure and small obstacles remain limited by the grid. The glass tank accepts `--light`, `--dense` and `--fine` only, with its own budgets listed under [Glass tank](#glass-tank).
 
 | Preset | Particles per cell |
 | --- | ---: |
@@ -89,7 +93,7 @@ The scene defaults range from 48 to 120 particles per cell. Some 3D preset and s
 
 ## Tests and profiling
 
-Run the regression suite from the repository root. CTest requests the Khronos validation layer and synchronization validation.
+Run the regression suite from the repository root. The tests render offscreen and need a Vulkan device, so they run locally rather than in CI. CTest requests the Khronos validation layer and synchronization validation.
 
 ```sh
 ctest --test-dir build/release --output-on-failure
@@ -111,6 +115,7 @@ cd build/release
 - `--gpu-profile` reports GPU time per pass. `--breakdown` measures groups of passes with extra synchronization.
 - `--gate-cycle` exercises the dam.
 - `--oil` runs an offscreen oil check. For interactive oil, press **2** in a 3D scene.
+- In the glass tank, set `FLUID_FALL_PROFILE=1` to print the falling sheet's speed in each cell row against the free-fall speed, and `FLUID_BUBBLE_PROFILE=1` to print submerged bubble air and mean age in horizontal and vertical bands.
 - `--smoke` briefly opens a window. `--profile` runs a fixed-step windowed benchmark. `--realtime` replays ten simulated seconds with camera motion and input.
 
 Use one diagnostic mode at a time. Compare **p95 frame time** and **simulated time per wall-clock second** alongside FPS. At 30 fps the frame budget is 33.3 ms. A replay below 1× falls behind real time. Performance varies with scene, resolution, device and competing GPU work.
@@ -118,7 +123,7 @@ Use one diagnostic mode at a time. Compare **p95 frame time** and **simulated ti
 ## How it works
 
 - [The host](src/main.cpp) creates the Vulkan device, allocates buffers, schedules passes and runs the checks.
-- [The 3D solver](shaders/simulation.comp) advances particles at 120 Hz, transfers momentum to a grid and blends PIC and FLIP velocity updates. [Pressure projection](shaders/pressure.comp) uses red-black successive over-relaxation with blocked faces.
+- [The 3D solver](shaders/simulation.comp) advances particles at 120 Hz, or in flow-adaptive substeps in the glass tank, transfers momentum to a grid and blends PIC and FLIP velocity updates. [Pressure projection](shaders/pressure.comp) uses red-black successive over-relaxation with blocked faces.
 - [Geometry](shaders/geometry.glsl) defines the solids used by the collision and rendering passes. [Mechanics](shaders/mechanics.glsl) updates bodies and secondary droplets.
 - [Surface reconstruction](shaders/surface.comp) filters particle depths and shades the surface with [reflection and refraction](shaders/optics.glsl), foam and [caustics](shaders/caustics.glsl).
 
@@ -128,12 +133,7 @@ The 3D solver treats liquid as incompressible. It has no thermodynamic gas phase
 
 ## Contributing
 
-For a physics change, include a reproducible scene command and a numerical check. For a rendering change, include a before-and-after capture from the same view. For performance claims, report the GPU, build type, preset, frame times and simulation speed. Run CTest and check formatting before opening a pull request.
-
-```sh
-clang-format --dry-run --Werror src/*.cpp shaders/*.comp shaders/*.glsl
-git diff --check
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
