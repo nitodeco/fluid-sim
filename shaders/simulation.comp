@@ -282,7 +282,9 @@ void transfer(int id, bool scatter) {
           atomicAdd(crossings, 1u);
       }
       if (pos.x > 45.4 && pos.y < 1.6) {
-        if (atomicAdd(outflow, 1u) == 0u)
+        // A stray spray droplet can be flung through the pipe long before
+        // the level reaches it, so discharge starts once 0.9 L has left.
+        if (atomicAdd(outflow, 1u) == 100u)
           branches.x = uint(round(simulationSeconds * 1000.)) + 1u;
         writeParticle(id, Particle(vec4(0), vec4(0)));
 #ifdef FILL_TANK

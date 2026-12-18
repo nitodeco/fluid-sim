@@ -6,7 +6,7 @@ This guide is for people and AI agents changing Fluid Sim. Build instructions ar
 
 - macOS on Apple Silicon with the Homebrew packages listed in the README.
 - A Vulkan device through MoltenVK. The tests render offscreen, so they need a GPU and run locally rather than in CI.
-- clang-format 23. Install it with `pipx install clang-format==23.1.5` or `brew install clang-format`. The style is set in [.clang-format](.clang-format).
+- clang-format 23. Install it with `pipx install clang-format==23.1.5` or `brew install clang-format`. The style is set in [.clang-format](.clang-format). If `clang-format` resolves to a version manager shim that fails, call the installed binary by its full path.
 
 ## Before opening a pull request
 

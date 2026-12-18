@@ -1369,6 +1369,7 @@ int main(int argc, char **argv) try {
     if (arg == "--help") {
       std::cout
           << "fluid [--tank | --fill | --dam] [--gate 0..100]\n"
+             "  F1 --tank, F3 --dam.\n"
              "  G --fill  Glass tank with an overhead inlet and overflow pipe. "
              "--fill-video emits 50 s of 60 fps BGRA. --courant C caps "
              "particle travel per substep in cells (default 1). --steps N "
@@ -1380,7 +1381,8 @@ int main(int argc, char **argv) try {
              "  High and ultra prioritize density over frame rate.\n"
              "  --sample renders three frames offscreen. --benchmark renders "
              "thirty.\n"
-             "  --gpu-profile renders thirty and prints GPU time per pass.\n";
+             "  --gpu-profile renders thirty, or 3,000 with --fill, and prints "
+             "GPU time per pass.\n";
       return 0;
     }
     if (arg == "--steps") {

@@ -75,7 +75,7 @@ Surface particles render as anisotropic ellipsoids (Yu & Turk 2013) shaped by th
 ./build/release/fluid --fill --fill-video | ffmpeg -f rawvideo -pixel_format bgra -video_size 1280x800 -framerate 60 -i - -c:v libx264 -pix_fmt yuv420p glass-tank.mp4
 ```
 
-`--settle` renders all 50 seconds, reports the last ten seconds separately and checks particle balance, leakage and storage drift. Runs of at least 2 s also compare the falling sheet with the analytic free-fall speed and print its thickness against continuity. Full 50 s runs report steady discharge and fit the hydrostatic pressure gradient over the last two seconds. `--steps` renders only the final frame to `fill.ppm`. Video export writes 3,000 frames at a fixed simulation cadence. Use the benchmark from `--settle` to measure rendering speed.
+`--settle` renders all 50 seconds, reports the last ten seconds separately and checks particle balance, leakage and storage drift. Runs that end between 0.5 and 2.1 s also check the falling sheet against the analytic free-fall speed and print its thickness against continuity. Full 50 s runs report steady discharge and fit the hydrostatic pressure gradient over the last two seconds. `--steps` renders only the final frame to `fill.ppm`. Video export writes 3,000 frames at a fixed simulation cadence. Use the benchmark from `--settle` to measure rendering speed.
 
 ## Choosing a resolution
 
