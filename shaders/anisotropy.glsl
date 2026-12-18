@@ -99,7 +99,12 @@ bool splatEllipsoid(vec3 particle, float worldRadius, uint foam, vec3 eye,
   vec3 rel = particle - eye;
   float z = -dot(rel, back);
   vec2 point = center + vec2(dot(rel, right), -dot(rel, up)) * focal / z;
-  float bound = worldRadius * uintBitsToFloat(record.w) * focal / (z - 1.);
+  mat3 cover = inverse(shape);
+  vec3 extent = sqrt(max(vec3(dot(right, cover * right), dot(up, cover * up),
+                              dot(back, cover * back)),
+                         vec3(0)));
+  vec2 slope = abs(point - center) / focal;
+  vec2 bound = focal * (extent.xy + slope * extent.z) / max(z - extent.z, .1);
   ivec2 low = max(ivec2(ceil(point - bound - .5)), ivec2(0));
   ivec2 high = min(ivec2(floor(point + bound - .5)), screen - 1);
   vec3 origin = -rel, shapedOrigin = shape * origin;
