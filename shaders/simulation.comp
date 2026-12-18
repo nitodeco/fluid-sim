@@ -250,7 +250,7 @@ void transfer(int id, bool scatter) {
   else if (samplesPerCell > 8 && !outer && occupancy > samplesPerCell * 4 / 5)
     particle.position.w = 0;
 #ifdef FILL_TANK
-  entrainAir(id, pos, incoming, velocity, occupancy, spray);
+  entrainAir(id, pos, incoming, velocity, spray);
 #endif
   vec3 previous = pos;
   if (scene >= falls) {
@@ -709,6 +709,7 @@ void main() {
       pressure[id][axis] = uintBitsToFloat(packedFace);
     }
     pressure[id].w = 0.;
+    bubbleOpticalDepth[bubbleAirOffset() + id] = 0u;
 #else
     pressure[id] = liquid(id) ? vec4(update * 0.5, 1) : vec4(0);
 #endif
@@ -743,7 +744,19 @@ void main() {
           cells[lower].initial.xyz + cells[upper].initial.xyz - 2 * initial;
     }
     float diffusion = dt / (density * cellMeters * cellMeters);
-    vec3 velocity = initial + vec3(0, -9.81 * dt / cellMeters, 0) +
+    float lift = 0.;
+#ifdef FILL_TANK
+    // Bubbles rise at terminal speed, so their buoyancy passes to the liquid
+    // through drag: the aerated mixture is lighter by the void fraction.
+    lift =
+        .5 *
+        float(bubbleOpticalDepth[bubbleAirOffset() + id] +
+              bubbleOpticalDepth[bubbleAirOffset() + indexOf(pos - axes[1])]) /
+        airFractionScale;
+    lift = lift / max(1. - lift, .5);
+#endif
+    vec3 velocity = initial +
+                    vec3(0, -9.81 * (1. - lift) * dt / cellMeters, 0) +
                     diffusion * (dynamicViscosity * laplacian +
                                  tension * curvature * gradient / cellMeters);
     if (force != 0) {

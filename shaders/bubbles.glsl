@@ -17,7 +17,7 @@ const float onsetSpeed = .9;
 const float entrainmentLengthM = .0046;
 // The nozzle releases 15 cells/s through a 3-cell slot.
 float sheetFluxPerWidth() { return 45. * cellMeters * cellMeters; }
-const float parcelAirM3 = 5e-7;
+const float parcelAirM3 = 1.25e-7;
 // Surfaced bubbles burst after an exponentially distributed time. The mean
 // depends strongly on surfactants; 0.8 s is typical of tap water.
 const float meanBurstSeconds = .8;
@@ -35,39 +35,76 @@ float bubbleRiseSpeed(float diameter) {
   return min(rise, wave);
 }
 
-void entrainAir(int id, vec3 pos, vec3 incoming, vec3 velocity, int occupancy,
-                bool spray) {
+float liquidFill(vec3 pos) {
+  return float(cells[indexOf(ivec3(pos))].weights.w) / samplesPerCell;
+}
+
+// Height of the pool surface beside the sheet, from the columns three cells
+// to either side; the sheet fills its own column up to the nozzle. Only a
+// surface within two cells of the particle counts. Returns -1 otherwise.
+float poolSurface(vec3 pos) {
+  float surface = 1e9;
+  for (int side = -1; side <= 1; side += 2) {
+    float column = clamp(pos.x + 3. * side, 2., 42.);
+    float level = -1.;
+    for (int k = -2; k <= 2; k++) {
+      vec3 probe = vec3(column, floor(pos.y) + k + .5, pos.z);
+      float fill = liquidFill(probe);
+      if (probe.y < 1. || liquidFill(probe - vec3(0, 1, 0)) < .5)
+        continue;
+      if (fill < .5 && liquidFill(probe + vec3(0, 1, 0)) < .5) {
+        level = probe.y - .5 + fill;
+        break;
+      }
+    }
+    if (level < 0.)
+      return -1.;
+    surface = min(surface, level);
+  }
+  return surface;
+}
+
+void entrainAir(int id, vec3 pos, vec3 incoming, vec3 velocity, bool spray) {
   float plunge = -incoming.y * cellMeters;
-  float slowed = (velocity.y - incoming.y) * cellMeters;
-  if (spray || plunge <= onsetSpeed || slowed <= 0. ||
-      occupancy * 4 < samplesPerCell * 3 || pos.x >= 43.)
+  if (spray || plunge <= onsetSpeed || pos.x >= 43.)
+    return;
+  // Air enters only where the sheet crosses the pool surface, once per
+  // crossing, at the impact speed. Deceleration deeper in the pool entrains
+  // nothing.
+  float surface = poolSurface(pos);
+  if (surface < 0. || pos.y <= surface || pos.y + velocity.y * dt > surface)
     return;
   float waterM3 = pow(cellMeters, 3.) / samplesPerCell;
   float airM3 = entrainmentLengthM / sheetFluxPerWidth() *
-                min(slowed, plunge - onsetSpeed) * waterM3;
+                (plunge - onsetSpeed) * waterM3;
   uint step = uint(round(simulationSeconds * 720.));
-  vec3 r = samplePoint(identities[id] * 2654435761u + step * 40503u + 7u);
-  // Release whole parcels with probability air / parcel volume, so the
-  // expected entrained volume is exact.
-  if (r.x * parcelAirM3 >= airM3)
-    return;
-  atomicAdd(bubbleLedger.emittedParcels, 1u);
-  uint slot = atomicAdd(bubbleLedger.head, 1u) % uint(bubbleSlots);
-  if (bubbles[slot].point.w != 0.) {
-    atomicAdd(bubbleLedger.droppedParcels, 1u);
-    return;
+  uint seed = identities[id] * 2654435761u + step * 40503u + 7u;
+  // Release whole parcels: the integer part of air / parcel volume plus one
+  // more with the fractional probability, so the expected volume is exact.
+  float expected = airM3 / parcelAirM3;
+  int parcels = int(expected) + int(samplePoint(seed).x < fract(expected));
+  for (int parcel = 0; parcel < parcels; parcel++) {
+    vec3 r = samplePoint(seed + uint(parcel + 1) * 97u);
+    atomicAdd(bubbleLedger.emittedParcels, 1u);
+    // The ring may still hold long-lived bubbles; try a few slots.
+    uint slot = 0u;
+    bool placed = false;
+    for (int attempt = 0; attempt < 4 && !placed; attempt++) {
+      slot = atomicAdd(bubbleLedger.head, 1u) % uint(bubbleSlots);
+      placed = bubbles[slot].point.w == 0.;
+    }
+    if (!placed) {
+      atomicAdd(bubbleLedger.droppedParcels, 1u);
+      continue;
+    }
+    // Log-normal sizes around a 2 mm median, 0.3 to 8 mm.
+    float gauss = sqrt(-2. * log(max(r.y, 1e-6))) * cos(6.283185 * r.z);
+    float diameter = clamp(.002 * exp(.6 * gauss), .0003, .008);
+    float count = parcelAirM3 / (.5235988 * diameter * diameter * diameter);
+    bubbles[slot].point = vec4(pos + (r - .5) * .2, 1e-4);
+    bubbles[slot].shape = vec4(diameter, count, 0, 0);
+    atomicAdd(bubbleLedger.liveParcels, 1u);
   }
-  // Log-normal sizes around a 2 mm median, 0.3 to 8 mm.
-  vec2 gauss = vec2(sqrt(-2. * log(max(r.y, 1e-6))) * cos(6.283185 * r.z));
-  float diameter = clamp(.002 * exp(.6 * gauss.x), .0003, .008);
-  float count = parcelAirM3 / (.5235988 * diameter * diameter * diameter);
-  bubbles[slot].point = vec4(pos, 1e-4);
-  bubbles[slot].shape = vec4(diameter, count, 0, 0);
-  atomicAdd(bubbleLedger.liveParcels, 1u);
-}
-
-float liquidFill(vec3 pos) {
-  return float(cells[indexOf(ivec3(pos))].weights.w) / samplesPerCell;
 }
 
 void advanceBubble(int id) {
@@ -86,7 +123,11 @@ void advanceBubble(int id) {
     point.xyz += dt * (liquid + vec3(0, rise, 0));
     point.y = max(point.y, 1.25);
     point.w += dt;
-    if (liquidFill(point.xyz) < .5) {
+    // A bubble surfaces once it rises past the liquid in the top cell of its
+    // column. Cells beside walls and the floor hold fewer particles, so a
+    // liquid cell above means the bubble is still submerged.
+    if (liquidFill(point.xyz + vec3(0, 1, 0)) < .5 &&
+        fract(point.y) >= min(liquidFill(point.xyz), 1.)) {
       // Surfaced: draw the burst time and float with the surface current.
       vec3 r = samplePoint(uint(id) * 747796405u + floatBitsToUint(point.x));
       point.w = -meanBurstSeconds * -log(max(r.x, 1e-6));
@@ -106,5 +147,8 @@ void advanceBubble(int id) {
     atomicAdd(bubbleLedger.burstParcels, 1u);
     atomicAdd(bubbleLedger.liveParcels, uint(-1));
   }
+  if (point.w > 0.)
+    atomicAdd(bubbleOpticalDepth[bubbleAirOffset() + indexOf(ivec3(point.xyz))],
+              uint(airFractionScale * parcelAirM3 / pow(cellMeters, 3.) + .5));
   bubbles[id].point = point;
 }

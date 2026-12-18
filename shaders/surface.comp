@@ -101,33 +101,38 @@ float slope(ivec2 pos, ivec2 offset, float center) {
 #ifdef FILL_TANK
 #include "anisotropy.glsl"
 vec2 bubbleField(vec3 p) {
-  vec3 coord = clamp(p - .5, vec3(0), vec3(grid.xyz) - 1.001);
-  ivec3 cell = ivec3(coord);
+  ivec3 voxels = bubbleVoxels();
+  vec3 coord =
+      clamp(p * bubbleVoxelsPerCell - .5, vec3(0), vec3(voxels) - 1.001);
+  ivec3 voxel = ivec3(coord);
   vec3 f = fract(coord);
-  int lit = grid.x * grid.y * grid.z;
+  int field = bubbleVoxelCount();
   vec2 total = vec2(0);
   for (int corner = 0; corner < 8; corner++) {
     ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
-    ivec3 near = min(cell + offset, grid.xyz - 1);
     vec3 weights = mix(1. - f, f, vec3(offset));
-    total +=
-        weights.x * weights.y * weights.z *
-        unpackHalf2x16(bubbleOpticalDepth[lit + near.x +
-                                          grid.x * (near.y + grid.y * near.z)]);
+    total += weights.x * weights.y * weights.z *
+             unpackHalf2x16(
+                 bubbleOpticalDepth[field + bubbleVoxel(min(voxel + offset,
+                                                            voxels - 1))]);
   }
   return total;
 }
 // Single-scattering march through the bubble plume along the refracted ray,
-// limited to the plume's bounding box and the liquid.
+// limited to the plume's bounding box. Only submerged bubbles deposit
+// extinction, so air holds none. Distances are in cells;
+// the field holds optical depth per voxel.
 vec3 bubblePlume(vec3 entry, vec3 ray, vec3 color) {
-  uint bounds = uint(grid.x * grid.y * grid.z) * 2u;
+  uint bounds = uint(bubbleVoxelCount()) * 2u;
   vec3 low = vec3(bubbleOpticalDepth[bounds], bubbleOpticalDepth[bounds + 1],
-                  bubbleOpticalDepth[bounds + 2]) -
+                  bubbleOpticalDepth[bounds + 2]) /
+                 bubbleVoxelsPerCell -
              .5,
        high =
            vec3(bubbleOpticalDepth[bounds + 3], bubbleOpticalDepth[bounds + 4],
-                bubbleOpticalDepth[bounds + 5]) +
-           1.5;
+                bubbleOpticalDepth[bounds + 5]) /
+               bubbleVoxelsPerCell +
+           1.;
   if (any(greaterThan(low, high)))
     return color;
   vec3 inverse = 1. / (abs(ray) + 1e-6) * sign(ray + 1e-9);
@@ -138,15 +143,12 @@ vec3 bubblePlume(vec3 entry, vec3 ray, vec3 color) {
                   min(max(near.z, far.z), 40.));
   if (end <= start)
     return color;
-  const float stride = .6;
+  const float stride = .5;
   float transmittance = 1., lit = 0.;
   for (float t = start + .5 * stride; t < end && transmittance > .01;
        t += stride) {
-    vec3 p = entry + ray * t;
-    if (fill(p) < .25)
-      break;
-    vec2 field = bubbleField(p);
-    float absorbed = 1. - exp(-field.x * stride);
+    vec2 field = bubbleField(entry + ray * t);
+    float absorbed = 1. - exp(-field.x * stride * bubbleVoxelsPerCell);
     lit += transmittance * absorbed * field.y;
     transmittance *= 1. - absorbed;
   }
@@ -251,58 +253,62 @@ void main() {
     return;
   }
   if (pass == 11) {
-    // Deposit each submerged parcel's extinction into its cell: twice the
-    // geometric cross-section of its bubbles, which are much larger than the
-    // wavelength, per cell length of travel.
+    // Deposit each submerged parcel's extinction trilinearly into the voxels
+    // around it. Millimetre bubbles scatter mostly forward: Mie theory gives
+    // extinction efficiency 2 and asymmetry 0.85 (Zhang, Lewis & Johnson
+    // 1998). The march treats scattering as isotropic, so it uses the
+    // similarity-reduced cross-section, 2 * (1 - 0.85) of the geometric one.
     if (id >= bubbleSlots || bubbles[id].point.w <= 0.)
       return;
     vec4 point = bubbles[id].point, shape = bubbles[id].shape;
-    ivec3 cell = ivec3(point.xyz);
-    atomicAdd(bubbleOpticalDepth[cell.x + grid.x * (cell.y + grid.y * cell.z)],
-              uint(1000. * shape.y * 1.570796 * shape.x * shape.x /
-                   (cellMeters * cellMeters)));
-    uint bounds = uint(grid.x * grid.y * grid.z) * 2u;
+    float voxelMeters = cellMeters / bubbleVoxelsPerCell;
+    const float reducedEfficiency = 2. * (1. - .85);
+    float depth = 1000. * shape.y * reducedEfficiency * .785398 * shape.x *
+                  shape.x / (voxelMeters * voxelMeters);
+    vec3 coord = point.xyz * bubbleVoxelsPerCell - .5;
+    ivec3 voxel = ivec3(floor(coord)), voxels = bubbleVoxels();
+    vec3 f = coord - vec3(voxel);
+    for (int corner = 0; corner < 8; corner++) {
+      ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
+      vec3 weights = mix(1. - f, f, vec3(offset));
+      ivec3 target = clamp(voxel + offset, ivec3(0), voxels - 1);
+      atomicAdd(bubbleOpticalDepth[bubbleVoxel(target)],
+                uint(depth * weights.x * weights.y * weights.z + .5));
+    }
+    uint bounds = uint(bubbleVoxelCount()) * 2u;
+    ivec3 home =
+        clamp(ivec3(point.xyz * bubbleVoxelsPerCell), ivec3(0), voxels - 1);
     for (int axis = 0; axis < 3; axis++) {
-      atomicMin(bubbleOpticalDepth[bounds + axis], uint(cell[axis]));
-      atomicMax(bubbleOpticalDepth[bounds + 3 + axis], uint(cell[axis]));
+      atomicMin(bubbleOpticalDepth[bounds + axis], uint(home[axis]));
+      atomicMax(bubbleOpticalDepth[bounds + 3 + axis], uint(home[axis]));
     }
     return;
   }
   if (pass == 13) {
-    // Smooth each cell's extinction and light it once: key light reaches it
-    // through the water and the bubbles toward the light.
-    int cellCount = grid.x * grid.y * grid.z;
-    if (id >= cellCount)
+    // Light each voxel once: key light reaches it through the water and the
+    // bubbles toward the light.
+    int voxelCount = bubbleVoxelCount();
+    if (id >= voxelCount)
       return;
-    ivec3 cell =
-        ivec3(id % grid.x, id / grid.x % grid.y, id / (grid.x * grid.y));
-    float smoothed = 0;
-    for (int z = -1; z <= 1; z++)
-      for (int y = -1; y <= 1; y++)
-        for (int x = -1; x <= 1; x++) {
-          ivec3 near = clamp(cell + ivec3(x, y, z), ivec3(0), grid.xyz - 1);
-          smoothed +=
-              float((2 - abs(x)) * (2 - abs(y)) * (2 - abs(z))) *
-              float(bubbleOpticalDepth[near.x +
-                                       grid.x * (near.y + grid.y * near.z)]);
-        }
-    smoothed /= 64000.;
+    ivec3 voxels = bubbleVoxels();
+    ivec3 voxel = ivec3(id % voxels.x, id / voxels.x % voxels.y,
+                        id / (voxels.x * voxels.y));
+    float depth = float(bubbleOpticalDepth[id]) / 1000.;
     float bubblesAbove = 0, waterAbove = 0;
-    if (smoothed > 0.)
-      for (int k = 1; k <= 14; k++) {
-        vec3 probe = vec3(cell) + .5 + keyDirection * (float(k) - .5);
+    if (depth > 0.)
+      for (int k = 1; k <= 28; k++) {
+        vec3 probe = (vec3(voxel) + .5) / bubbleVoxelsPerCell +
+                     keyDirection * (float(k) - .5) / bubbleVoxelsPerCell;
         if (any(lessThan(probe, vec3(1))) ||
             any(greaterThanEqual(probe, vec3(grid.xyz) - 1.)))
           break;
-        ivec3 near = ivec3(probe);
-        bubblesAbove +=
-            float(bubbleOpticalDepth[near.x +
-                                     grid.x * (near.y + grid.y * near.z)]) /
-            1000.;
-        waterAbove += fill(probe);
+        bubblesAbove += float(bubbleOpticalDepth[bubbleVoxel(
+                            ivec3(probe * bubbleVoxelsPerCell))]) /
+                        1000.;
+        waterAbove += fill(probe) / bubbleVoxelsPerCell;
       }
-    bubbleOpticalDepth[cellCount + id] = packHalf2x16(
-        vec2(smoothed, exp(-bubblesAbove - .2 * waterAbove * cellMeters)));
+    bubbleOpticalDepth[voxelCount + id] = packHalf2x16(
+        vec2(depth, exp(-bubblesAbove - .2 * waterAbove * cellMeters)));
     return;
   }
   if (pass == 10) {
@@ -489,10 +495,10 @@ void main() {
     if (scene >= falls)
       columns[hazeOffset() + id] = 0;
 #ifdef FILL_TANK
-    if (id < grid.x * grid.y * grid.z)
+    if (id < bubbleVoxelCount())
       bubbleOpticalDepth[id] = 0;
     if (id < 6)
-      bubbleOpticalDepth[grid.x * grid.y * grid.z * 2 + id] =
+      bubbleOpticalDepth[bubbleVoxelCount() * 2 + id] =
           id < 3 ? 0xffffffffu : 0u;
 #endif
     pixels[id].depth = 0xffffffffu;

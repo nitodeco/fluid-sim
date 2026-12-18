@@ -11,6 +11,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -55,8 +56,12 @@ constexpr bool fallingBody(Scene scene) {
 constexpr std::array labNames = {"waterfall", "turbine", "blast", "drop",
                                  "pipes",     "cage",    "fill"};
 constexpr int mistSlots = 32768;
-constexpr int bubbleSlots = 131072;
-constexpr double bubbleParcelAirM3 = 5e-7;
+constexpr int bubbleSlots = 524288;
+// Must match bubbleVoxelsPerCell in common.glsl.
+constexpr int bubbleVoxelsPerCell = 2;
+constexpr int bubbleVoxelsPerCellCube =
+    bubbleVoxelsPerCell * bubbleVoxelsPerCell * bubbleVoxelsPerCell;
+constexpr double bubbleParcelAirM3 = 1.25e-7;
 struct BubbleLedger {
   uint32_t head, live, emitted, dropped, surfaced, burst, reserved[2];
 };
@@ -818,7 +823,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                  sizeof(BubbleLedger) + (fill ? bubbleSlots * 32 : 0)),
         allocate(*device, gpu, fill ? cellCount * 48 : 16),
         allocate(*device, gpu, fill ? cellCount * 16 : 16),
-        allocate(*device, gpu, fill ? (2 * cellCount + 6) * 4 : 16)};
+        allocate(*device, gpu,
+                 fill ? ((2 * bubbleVoxelsPerCellCube + 1) * cellCount + 6) * 4
+                      : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }
@@ -1563,7 +1570,7 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
             dispatch(9, mistSlots);
           if (fill && pass == 1) {
             dispatch(11, bubbleSlots);
-            dispatch(13, cellCount);
+            dispatch(13, bubbleVoxelsPerCellCube * cellCount);
             dispatch(10, bubbleSlots);
           }
           if (breakdown && (pass == 1 || pass == 5)) {
@@ -1856,6 +1863,33 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
                   << ledger.dropped << " dropped for lack of slots\n";
         if (ledger.emitted != ledger.live + ledger.burst + ledger.dropped)
           invalidFlow = true;
+        if (std::getenv("FLUID_BUBBLE_PROFILE")) {
+          const auto *slots = reinterpret_cast<const float *>(
+              static_cast<const char *>(
+                  device->mapMemory(*buffers[18].memory, 0, VK_WHOLE_SIZE)) +
+              sizeof(BubbleLedger));
+          std::array<double, 15> airByX{}, airByY{}, ageByY{};
+          std::array<int, 15> countByY{};
+          for (int slot = 0; slot < bubbleSlots; slot++) {
+            const float *record = slots + slot * 8;
+            if (record[3] <= 0)
+              continue;
+            const int column = std::clamp(int(record[0] / 3), 0, 14);
+            const int row = std::clamp(int(record[1] / 2), 0, 14);
+            airByX.at(column) += bubbleParcelAirM3 * 1000;
+            airByY.at(row) += bubbleParcelAirM3 * 1000;
+            ageByY.at(row) += record[3];
+            countByY.at(row)++;
+          }
+          device->unmapMemory(*buffers[18].memory);
+          for (int bin = 0; bin < 15; bin++)
+            std::cout << "bubbles x " << bin * 3 * settings.spacing << " m "
+                      << airByX.at(bin) << " L | y "
+                      << bin * 2 * settings.spacing << " m " << airByY.at(bin)
+                      << " L mean age "
+                      << ageByY.at(bin) / std::max(1, countByY.at(bin))
+                      << " s\n";
+        }
         std::cout << "Physics substeps " << fillSubsteps << " over "
                   << steps / 120. << " s, mean dt "
                   << 1000. * steps / 120. / std::max(1, fillSubsteps)
