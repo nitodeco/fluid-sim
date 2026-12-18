@@ -115,14 +115,10 @@ vec3 samplePoint(uint id) {
 #endif
 void seedValley(int id, bool inlet) {
   vec3 r = samplePoint(identities[id] + 1u);
-  bool reservoir = scene == damScene;
-  float x = 1.3 + r.x * (inlet ? 1.6 : (reservoir ? 44.4 : 116.5));
-  float z = bend(x) + (r.z - 0.5) * 12;
-  if (reservoir)
-    z = 20 + (r.z - 0.5) * 20;
-  float y = bed(vec2(x, z)) + 0.25 + r.y * (reservoir ? 8.0 : 4.5);
-  writeParticle(id, Particle(vec4(x, y, z, surfaceRadius()),
-                             vec4(reservoir ? 0 : 23, 0, 0, 0)));
+  float x = 1.3 + r.x * (inlet ? 1.6 : 44.4);
+  float z = 20 + (r.z - 0.5) * 20;
+  float y = bed(vec2(x, z)) + 0.25 + r.y * 8.0;
+  writeParticle(id, Particle(vec4(x, y, z, surfaceRadius()), vec4(0)));
 }
 void constrainValley(int id, vec3 previous, inout vec3 pos,
                      inout vec3 velocity) {
@@ -131,11 +127,11 @@ void constrainValley(int id, vec3 previous, inout vec3 pos,
     seedValley(id, true);
     return;
   }
-  if (scene == damScene && pos.x > damX && pos.x < damX + 2 && !passage(pos)) {
+  if (pos.x > damX && pos.x < damX + 2 && !passage(pos)) {
     pos.x = previous.x <= damX + 1 ? damX - 0.02 : damX + 2.02;
     velocity.x = 0;
   }
-  if (scene == damScene && previous.x <= damX && pos.x > damX) {
+  if (previous.x <= damX && pos.x > damX) {
     atomicAdd(crossings, 1u);
     if (gateOpen == 0)
       atomicAdd(closedLeaks, 1u);
@@ -149,7 +145,7 @@ void constrainValley(int id, vec3 previous, inout vec3 pos,
     velocity -= min(0, dot(velocity, n)) * n;
     velocity *= 0.985;
   }
-  if ((scene == riverScene && pos.x < 5) || pos.x > 114)
+  if (pos.x > 114)
     velocity.x = max(velocity.x, 23);
 }
 void transfer(int id, bool scatter) {
@@ -327,7 +323,7 @@ void transfer(int id, bool scatter) {
     }
   } else
     pos += velocity * dt;
-  if (scene == riverScene || scene == damScene) {
+  if (scene == damScene) {
     constrainValley(id, previous, pos, velocity);
     if (pos.x >= 118)
       return;

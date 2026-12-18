@@ -6,18 +6,18 @@ struct Particle {
 
 #include "settings.glsl"
 #ifdef FILL_TANK
-#define scene 10
+#define scene 8
 #endif
 vec3 cameraEye(vec3 back) {
-  if (scene == 10)
+  if (scene == 8)
     return vec3(34, 15, 12) + back * 82.;
-  if (scene >= 4)
+  if (scene >= 2)
     return vec3(36, 20, 16) + back * 105.;
   return vec3(grid.xyz) * vec3(0.5, 0.34, 0.5) +
          back * (scene == 0 ? 7.6 / cellMeters : 131.0);
 }
 float focalLength() { return 1.48 * screen.y * zoom; }
-float sprayRadius() { return (scene == 10 ? .0009 : .0025) / cellMeters; }
+float sprayRadius() { return (scene == 8 ? .0009 : .0025) / cellMeters; }
 float surfaceRadius() { return samplesPerCell > 8 ? 0.31 : 0.57; }
 
 #ifdef PACKED_PARTICLES

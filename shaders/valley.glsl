@@ -1,5 +1,4 @@
-const int riverScene = 1;
-const int damScene = 2;
+const int damScene = 1;
 const float damX = 46;
 const float sill = 8;
 const float gateHalfWidth = 6;

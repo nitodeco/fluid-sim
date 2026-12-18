@@ -20,9 +20,3 @@ jobs:
         run: cmake --build build/release
       - name: Check CLI
         run: ./build/release/fluid --help
-      - name: Check river physics
-        run: ctest --test-dir build/release --output-on-failure -R '^(basin_(physics|invalid)|flood_(physics|survey|control))$'
-      - name: Test nitrogen transfer and reproduce ground comparison
-        run: |
-          ctest --test-dir build/release --output-on-failure -R '^transfer_(balance|audit|replay|load_cells|invalid_input)$'
-          python3 tools/cryote.py build/release/refuel

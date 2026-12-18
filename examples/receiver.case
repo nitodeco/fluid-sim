@@ -1,9 +1,0 @@
-# Synthetic test article for replay.csv
-volume_l=216
-initial_kpa=155
-fill_pct=5
-wall_k=128
-capacity_j_k=4500
-conductance_w_k=9
-heat_w=4
-line_w=0

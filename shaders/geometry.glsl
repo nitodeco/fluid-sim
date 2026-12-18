@@ -1,5 +1,5 @@
-const int falls = 4, turbine = 5, blast = 6, dropScene = 7, pipes = 8,
-          cageScene = 9, fillScene = 10;
+const int falls = 2, turbine = 3, blast = 4, dropScene = 5, pipes = 6,
+          cageScene = 7, fillScene = 8;
 bool fallingBody() { return scene == dropScene || scene == cageScene; }
 const int mistSlots = 32768;
 const vec3 hub = vec3(36, 17, 16);
