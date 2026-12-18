@@ -96,9 +96,15 @@ void entrainAir(int id, vec3 pos, vec3 incoming, vec3 velocity, bool spray) {
       atomicAdd(bubbleLedger.droppedParcels, 1u);
       continue;
     }
-    // Log-normal sizes around a 2 mm median, 0.3 to 8 mm.
+    // Measured plunging-jet bubble sizes are log-normal with a median near
+    // 2 mm by count. Parcels hold equal air, so they sample the
+    // volume-weighted distribution, whose median is larger by
+    // exp(3 sigma^2). Sizes run from 0.3 to 20 mm.
+    const float countMedianM = .002, sizeSpread = .6;
     float gauss = sqrt(-2. * log(max(r.y, 1e-6))) * cos(6.283185 * r.z);
-    float diameter = clamp(.002 * exp(.6 * gauss), .0003, .008);
+    float diameter = clamp(
+        countMedianM * exp(3. * sizeSpread * sizeSpread + sizeSpread * gauss),
+        .0003, .02);
     float count = parcelAirM3 / (.5235988 * diameter * diameter * diameter);
     bubbles[slot].point = vec4(pos + (r - .5) * .2, 1e-4);
     bubbles[slot].shape = vec4(diameter, count, 0, 0);

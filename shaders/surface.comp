@@ -101,6 +101,11 @@ float slope(ivec2 pos, ivec2 offset, float center) {
 #ifdef FILL_TANK
 #include "anisotropy.glsl"
 const float spriteScale = 64.;
+// Light hitting a bubble beyond 1 / 1.333 of its radius meets the air at
+// more than the critical angle and is totally reflected. The centre refracts
+// the view behind it like a lens and stays transparent.
+const float criticalRadiusRatio = 1. / 1.333;
+const float reflectingFraction = 1. - criticalRadiusRatio * criticalRadiusRatio;
 void sprayDrop(vec2 point, float depth, float radius);
 // Key light reaching a point in the plume, interpolated between voxels.
 float bubbleLight(vec3 p) {
@@ -125,17 +130,37 @@ float bubbleLight(vec3 p) {
 // the light behind it by the bubble area it holds and shows the bubbles'
 // radiance instead.
 vec3 compositeBubbles(int pixel, vec3 color) {
+  // Light scattered many times inside the cloud fills the water between
+  // bubbles. It varies smoothly, so it follows the bubble area within about
+  // a centimetre on screen. Diffuse light sees the similarity-reduced cross
+  // section, 2 * (1 - 0.85) of the geometric one (Zhang, Lewis & Johnson
+  // 1998).
+  ivec2 home = ivec2(pixel % screen.x, pixel / screen.x);
+  float nearbyCoverage = 0., nearbyLight = 0.;
+  for (int y = -2; y <= 2; y += 2)
+    for (int x = -2; x <= 2; x += 2) {
+      ivec2 neighbour = clamp(home + ivec2(x, y), ivec2(0), screen - 1);
+      uint nearby = bubbleSprites[indexOf(neighbour)];
+      nearbyCoverage += float(nearby & 0xffffu);
+      nearbyLight += float(nearby >> 16);
+    }
+  if (nearbyCoverage == 0.)
+    return color;
+  const vec3 tint = vec3(.62, .8, .88);
+  // A bubble reflects the diffuse light of the water around it, close to the
+  // radiance behind it, plus the key light that reaches it, tinted by the
+  // water above.
+  vec3 glow = .85 * color + keyRadiance * tint * nearbyLight / nearbyCoverage;
+  float geometricArea =
+      nearbyCoverage / (9. * spriteScale * reflectingFraction);
+  color = mix(color, glow, 1. - exp(-2. * (1. - .85) * geometricArea));
   uint sprite = bubbleSprites[pixel];
   float coverage = float(sprite & 0xffffu);
   if (coverage == 0.)
     return color;
-  float covered = 1. - exp(-coverage / spriteScale);
-  // A bubble reflects the diffuse light of the water around it, close to the
-  // radiance behind it, plus the key light that reaches it, tinted by the
-  // water above.
-  vec3 radiance = .85 * color + keyRadiance * vec3(.62, .8, .88) *
-                                    float(sprite >> 16) / coverage;
-  return mix(color, radiance, covered);
+  vec3 radiance =
+      .85 * color + keyRadiance * tint * float(sprite >> 16) / coverage;
+  return mix(color, radiance, 1. - exp(-coverage / spriteScale));
 }
 #endif
 
@@ -260,7 +285,8 @@ void splatBubble(vec3 position, float diameter, float lit, mat3 basis,
       vec2 weight = max(vec2(0), 1. - abs(vec2(pixel) + .5 - point));
       if (all(greaterThanEqual(pixel, ivec2(0))) &&
           all(lessThan(pixel, screen)))
-        addBubbleCoverage(pixel, area * weight.x * weight.y, lit, depth);
+        addBubbleCoverage(
+            pixel, reflectingFraction * area * weight.x * weight.y, lit, depth);
     }
     return;
   }
@@ -271,8 +297,10 @@ void splatBubble(vec3 position, float diameter, float lit, mat3 basis,
       if (any(lessThan(pixel, ivec2(0))) ||
           any(greaterThanEqual(pixel, screen)))
         continue;
+      float distance = length(vec2(pixel) + .5 - point);
       float coverage =
-          clamp(radius + .5 - length(vec2(pixel) + .5 - point), 0., 1.);
+          clamp(radius + .5 - distance, 0., 1.) -
+          clamp(criticalRadiusRatio * radius + .5 - distance, 0., 1.);
       if (coverage > 0.)
         addBubbleCoverage(pixel, coverage, lit, depth);
     }
