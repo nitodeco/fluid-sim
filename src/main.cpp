@@ -824,8 +824,9 @@ Scene run(GLFWwindow *window, std::string_view mode, int samples, Scene scene,
         allocate(*device, gpu, fill ? cellCount * 48 : 16),
         allocate(*device, gpu, fill ? cellCount * 16 : 16),
         allocate(*device, gpu,
-                 fill ? ((2 * bubbleVoxelsPerCellCube + 1) * cellCount + 6) * 4
-                      : 16)};
+                 fill ? ((2 * bubbleVoxelsPerCellCube + 1) * cellCount) * 4
+                      : 16),
+        allocate(*device, gpu, fill ? pixelCount * 4 : 16)};
     for (auto &buffer : particleBuffers)
       buffers.push_back(std::move(buffer));
   }

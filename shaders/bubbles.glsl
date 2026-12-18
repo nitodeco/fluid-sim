@@ -17,7 +17,6 @@ const float onsetSpeed = .9;
 const float entrainmentLengthM = .0046;
 // The nozzle releases 15 cells/s through a 3-cell slot.
 float sheetFluxPerWidth() { return 45. * cellMeters * cellMeters; }
-const float parcelAirM3 = 1.25e-7;
 // Surfaced bubbles burst after an exponentially distributed time. The mean
 // depends strongly on surfactants; 0.8 s is typical of tap water.
 const float meanBurstSeconds = .8;

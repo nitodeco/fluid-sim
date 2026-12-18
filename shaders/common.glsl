@@ -96,9 +96,9 @@ const float momentScale = 1024.;
 // Per-cell anisotropic kernel for surface particles: six half-precision
 // entries of the unit-volume ellipsoid matrix and its longest semi-axis.
 layout(std430, binding = 20) buffer Ellipsoids { uvec4 ellipsoids[]; };
-// Bubble optical depth per voxel traversal on a grid twice as fine as the
-// cells: raw sums in thousandths, then half-packed (depth, key light), then
-// the plume's voxel bounding box.
+// Bubble shadowing on a grid twice as fine as the cells: optical depth per
+// voxel traversal in thousandths, then the key light reaching each voxel,
+// then the air fraction per cell.
 layout(std430, binding = 21) buffer BubbleOptics { uint bubbleOpticalDepth[]; };
 const int bubbleVoxelsPerCell = 2;
 ivec3 bubbleVoxels() { return grid.xyz * bubbleVoxelsPerCell; }
@@ -106,10 +106,15 @@ int bubbleVoxelCount() {
   ivec3 voxels = bubbleVoxels();
   return voxels.x * voxels.y * voxels.z;
 }
-// Air volume fraction per cell in millionths, after the optical data. The
-// bubbles of one substep deposit it and the next substep's forces read it.
-int bubbleAirOffset() { return bubbleVoxelCount() * 2 + 6; }
+// Air volume fraction per cell in millionths. The bubbles of one substep
+// deposit it and the next substep's forces read it.
+int bubbleAirOffset() { return bubbleVoxelCount() * 2; }
 const float airFractionScale = 1e6;
+// Air per bubble parcel.
+const float parcelAirM3 = 1.25e-7;
+// Per pixel: summed projected bubble area in 1/64 pixel in the low half, the
+// same weighted by key light in the high half.
+layout(std430, binding = 22) buffer BubbleSprites { uint bubbleSprites[]; };
 int bubbleVoxel(ivec3 voxel) {
   ivec3 voxels = bubbleVoxels();
   return voxel.x + voxels.x * (voxel.y + voxels.y * voxel.z);

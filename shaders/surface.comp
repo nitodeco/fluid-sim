@@ -100,62 +100,42 @@ float slope(ivec2 pos, ivec2 offset, float center) {
 #include "optics.glsl"
 #ifdef FILL_TANK
 #include "anisotropy.glsl"
-vec2 bubbleField(vec3 p) {
+const float spriteScale = 64.;
+void sprayDrop(vec2 point, float depth, float radius);
+// Key light reaching a point in the plume, interpolated between voxels.
+float bubbleLight(vec3 p) {
   ivec3 voxels = bubbleVoxels();
   vec3 coord =
       clamp(p * bubbleVoxelsPerCell - .5, vec3(0), vec3(voxels) - 1.001);
   ivec3 voxel = ivec3(coord);
   vec3 f = fract(coord);
-  int field = bubbleVoxelCount();
-  vec2 total = vec2(0);
+  int lit = bubbleVoxelCount();
+  float total = 0.;
   for (int corner = 0; corner < 8; corner++) {
     ivec3 offset = (ivec3(corner) >> ivec3(0, 1, 2)) & 1;
     vec3 weights = mix(1. - f, f, vec3(offset));
-    total += weights.x * weights.y * weights.z *
-             unpackHalf2x16(
-                 bubbleOpticalDepth[field + bubbleVoxel(min(voxel + offset,
-                                                            voxels - 1))]);
+    total +=
+        weights.x * weights.y * weights.z *
+        uintBitsToFloat(bubbleOpticalDepth[lit + bubbleVoxel(min(voxel + offset,
+                                                                 voxels - 1))]);
   }
   return total;
 }
-// Single-scattering march through the bubble plume along the refracted ray,
-// limited to the plume's bounding box. Only submerged bubbles deposit
-// extinction, so air holds none. Distances are in cells;
-// the field holds optical depth per voxel.
-vec3 bubblePlume(vec3 entry, vec3 ray, vec3 color) {
-  uint bounds = uint(bubbleVoxelCount()) * 2u;
-  vec3 low = vec3(bubbleOpticalDepth[bounds], bubbleOpticalDepth[bounds + 1],
-                  bubbleOpticalDepth[bounds + 2]) /
-                 bubbleVoxelsPerCell -
-             .5,
-       high =
-           vec3(bubbleOpticalDepth[bounds + 3], bubbleOpticalDepth[bounds + 4],
-                bubbleOpticalDepth[bounds + 5]) /
-               bubbleVoxelsPerCell +
-           1.;
-  if (any(greaterThan(low, high)))
+// Bubbles are drawn one by one into the sprite buffer. Each pixel blocks
+// the light behind it by the bubble area it holds and shows the bubbles'
+// radiance instead.
+vec3 compositeBubbles(int pixel, vec3 color) {
+  uint sprite = bubbleSprites[pixel];
+  float coverage = float(sprite & 0xffffu);
+  if (coverage == 0.)
     return color;
-  vec3 inverse = 1. / (abs(ray) + 1e-6) * sign(ray + 1e-9);
-  vec3 near = (low - entry) * inverse, far = (high - entry) * inverse;
-  float start = max(
-      0., max(max(min(near.x, far.x), min(near.y, far.y)), min(near.z, far.z)));
-  float end = min(min(max(near.x, far.x), max(near.y, far.y)),
-                  min(max(near.z, far.z), 40.));
-  if (end <= start)
-    return color;
-  const float stride = .5;
-  float transmittance = 1., lit = 0.;
-  for (float t = start + .5 * stride; t < end && transmittance > .01;
-       t += stride) {
-    vec2 field = bubbleField(entry + ray * t);
-    float absorbed = 1. - exp(-field.x * stride * bubbleVoxelsPerCell);
-    lit += transmittance * absorbed * field.y;
-    transmittance *= 1. - absorbed;
-  }
-  // Bubbles scatter the key light that reaches them and diffuse room light,
-  // tinted by the surrounding water.
-  return color * transmittance + vec3(.08, .13, .17) * (1. - transmittance) +
-         keyRadiance * vec3(.62, .8, .88) * lit;
+  float covered = 1. - exp(-coverage / spriteScale);
+  // A bubble reflects the diffuse light of the water around it, close to the
+  // radiance behind it, plus the key light that reaches it, tinted by the
+  // water above.
+  vec3 radiance = .85 * color + keyRadiance * vec3(.62, .8, .88) *
+                                    float(sprite >> 16) / coverage;
+  return mix(color, radiance, covered);
 }
 #endif
 
@@ -240,6 +220,120 @@ vec3 rippleNormal(vec3 world, vec3 normal, float foam, float pixelMeters) {
 shared uint visibleCount;
 shared uint visibleIds[128];
 int hazeOffset() { return (grid.x + grid.y) * (grid.z + grid.y); }
+#ifdef FILL_TANK
+// bilinearly when it is smaller than a pixel.
+// Projects a tank position to pixel coordinates and view depth.
+vec3 project(vec3 position, mat3 basis, vec3 eye) {
+  vec3 offset = position - eye;
+  float depth = -dot(offset, basis[2]);
+  return vec3(.5 * vec2(screen) +
+                  vec2(dot(offset, basis[0]), -dot(offset, basis[1])) *
+                      focalLength() / depth,
+              depth);
+}
+// Adds a bubble's coverage of one pixel. Pixels already covered four times
+// over pass no visible light from behind and are skipped.
+void addBubbleCoverage(ivec2 pixel, float coverage, float lit, float depth) {
+  const uint opaqueUnits = uint(4. * spriteScale);
+  int index = indexOf(pixel);
+  if ((bubbleSprites[index] & 0xffffu) > opaqueUnits ||
+      depth > terrainSample(pixel / terrainStride).w)
+    return;
+  uint units = uint(coverage * spriteScale + .5);
+  atomicAdd(bubbleSprites[index], units | (uint(float(units) * lit) << 16));
+}
+// Splats one bubble's projected area: bilinearly over four pixels when it
+// is smaller than a pixel, as an antialiased disk otherwise.
+void splatBubble(vec3 position, float diameter, float lit, mat3 basis,
+                 vec3 eye) {
+  vec3 projected = project(position, basis, eye);
+  float depth = projected.z;
+  if (depth < 1.)
+    return;
+  vec2 point = projected.xy;
+  float radius = .5 * diameter * focalLength() / (depth * cellMeters);
+  if (radius < .5) {
+    float area = 3.141593 * radius * radius;
+    ivec2 base = ivec2(floor(point - .5));
+    for (int corner = 0; corner < 4; corner++) {
+      ivec2 pixel = base + ivec2(corner & 1, corner >> 1);
+      vec2 weight = max(vec2(0), 1. - abs(vec2(pixel) + .5 - point));
+      if (all(greaterThanEqual(pixel, ivec2(0))) &&
+          all(lessThan(pixel, screen)))
+        addBubbleCoverage(pixel, area * weight.x * weight.y, lit, depth);
+    }
+    return;
+  }
+  int extent = int(ceil(radius + .5));
+  for (int y = -extent; y <= extent; y++)
+    for (int x = -extent; x <= extent; x++) {
+      ivec2 pixel = ivec2(point) + ivec2(x, y);
+      if (any(lessThan(pixel, ivec2(0))) ||
+          any(greaterThanEqual(pixel, screen)))
+        continue;
+      float coverage =
+          clamp(radius + .5 - length(vec2(pixel) + .5 - point), 0., 1.);
+      if (coverage > 0.)
+        addBubbleCoverage(pixel, coverage, lit, depth);
+    }
+}
+// Places a parcel's bubbles at fixed random offsets inside the volume its air
+// fills at the local void fraction, so they move with the parcel.
+void drawSubmergedBubbles(int id, vec3 position, float diameter, float count) {
+  ivec3 cell = clamp(ivec3(position), ivec3(0), grid.xyz - 1);
+  float voidFraction =
+      max(float(bubbleOpticalDepth[bubbleAirOffset() + cell.x +
+                                   grid.x * (cell.y + grid.y * cell.z)]) /
+              airFractionScale,
+          1e-4);
+  float spread =
+      clamp(pow(parcelAirM3 / voidFraction, 1. / 3.), .005, .12) / cellMeters;
+  float lit = bubbleLight(position);
+  mat3 basis = cameraBasis();
+  vec3 eye = cameraEye(basis[2]);
+  // Parcels of small bubbles draw at most 16 dots, each carrying an equal
+  // share of the parcel's projected bubble area.
+  int bubblesInParcel =
+      min(int(count) + int(randomUnit(uint(id) * 7919u) < fract(count)), 16);
+  if (bubblesInParcel == 0)
+    return;
+  diameter *= sqrt(max(count, 1.) / float(bubblesInParcel));
+  for (int k = 0; k < bubblesInParcel; k++) {
+    uint seed = uint(id) * 977u + uint(k) * 131u;
+    // Two uniform draws give a smooth, compact spread without cube edges.
+    vec3 jitter =
+        vec3(randomUnit(seed), randomUnit(seed + 1u), randomUnit(seed + 2u)) +
+        vec3(randomUnit(seed + 3u), randomUnit(seed + 4u),
+             randomUnit(seed + 5u)) -
+        1.;
+    splatBubble(position + jitter * spread, diameter, lit, basis, eye);
+  }
+}
+// A surfaced parcel floats as a monolayer raft, its bubbles packed over an
+// area of count * diameter^2. Each dot carries an equal share of that area.
+void drawSurfacedBubbles(int id, vec3 position, float diameter, float count) {
+  const int maximumDots = 48;
+  int dots = clamp(int(count + .5), 1, maximumDots);
+  mat3 basis = cameraBasis();
+  vec3 eye = cameraEye(basis[2]);
+  float focal = focalLength();
+  float raftCells = sqrt(count * diameter * diameter / 3.141593) / cellMeters;
+  float dotDiameter = diameter * sqrt(count / float(dots));
+  for (int k = 0; k < dots; k++) {
+    uint seed = uint(id) * 613u + uint(k) * 197u;
+    float angle = 6.283185 * randomUnit(seed);
+    float reach = raftCells * sqrt(randomUnit(seed + 1u));
+    vec3 spot = position + vec3(cos(angle), 0, sin(angle)) * reach;
+    vec3 projected = project(spot, basis, eye);
+    float depth = projected.z;
+    if (depth < 1.)
+      continue;
+    sprayDrop(projected.xy, depth - .2,
+              .5 * dotDiameter * focal / (depth * cellMeters));
+  }
+}
+#endif
+
 void main() {
   int id = int(gl_GlobalInvocationID.x);
   mat3 basis = cameraBasis();
@@ -254,10 +348,11 @@ void main() {
   }
   if (pass == 11) {
     // Deposit each submerged parcel's extinction trilinearly into the voxels
-    // around it. Millimetre bubbles scatter mostly forward: Mie theory gives
-    // extinction efficiency 2 and asymmetry 0.85 (Zhang, Lewis & Johnson
-    // 1998). The march treats scattering as isotropic, so it uses the
-    // similarity-reduced cross-section, 2 * (1 - 0.85) of the geometric one.
+    // around it, for shadowing the key light. Millimetre bubbles scatter
+    // mostly forward: Mie theory gives extinction efficiency 2 and asymmetry
+    // 0.85 (Zhang, Lewis & Johnson 1998), so light diffusing through the
+    // plume sees the similarity-reduced cross-section, 2 * (1 - 0.85) of the
+    // geometric one.
     if (id >= bubbleSlots || bubbles[id].point.w <= 0.)
       return;
     vec4 point = bubbles[id].point, shape = bubbles[id].shape;
@@ -274,13 +369,6 @@ void main() {
       ivec3 target = clamp(voxel + offset, ivec3(0), voxels - 1);
       atomicAdd(bubbleOpticalDepth[bubbleVoxel(target)],
                 uint(depth * weights.x * weights.y * weights.z + .5));
-    }
-    uint bounds = uint(bubbleVoxelCount()) * 2u;
-    ivec3 home =
-        clamp(ivec3(point.xyz * bubbleVoxelsPerCell), ivec3(0), voxels - 1);
-    for (int axis = 0; axis < 3; axis++) {
-      atomicMin(bubbleOpticalDepth[bounds + axis], uint(home[axis]));
-      atomicMax(bubbleOpticalDepth[bounds + 3 + axis], uint(home[axis]));
     }
     return;
   }
@@ -307,36 +395,18 @@ void main() {
                         1000.;
         waterAbove += fill(probe) / bubbleVoxelsPerCell;
       }
-    bubbleOpticalDepth[voxelCount + id] = packHalf2x16(
-        vec2(depth, exp(-bubblesAbove - .2 * waterAbove * cellMeters)));
+    bubbleOpticalDepth[voxelCount + id] =
+        floatBitsToUint(exp(-bubblesAbove - .2 * waterAbove * cellMeters));
     return;
   }
   if (pass == 10) {
-    // Surfaced parcels cover the area their bubbles occupy as a raft.
-    if (id >= bubbleSlots || bubbles[id].point.w >= 0.)
+    if (id >= bubbleSlots || bubbles[id].point.w == 0.)
       return;
     vec4 point = bubbles[id].point, shape = bubbles[id].shape;
-    vec3 offset = point.xyz - eye;
-    float depth = -dot(offset, back);
-    if (depth < 1.)
-      return;
-    vec2 projected =
-        center + vec2(dot(offset, right), -dot(offset, up)) * focal / depth;
-    float spread =
-        min(sqrt(shape.y) * .5 * shape.x * focal / (depth * cellMeters), 6.);
-    int extent = int(ceil(spread));
-    for (int y = -extent; y <= extent; y++)
-      for (int x = -extent; x <= extent; x++) {
-        ivec2 pixel = ivec2(projected) + ivec2(x, y);
-        vec2 delta = vec2(pixel) + .5 - projected;
-        if (any(lessThan(pixel, ivec2(0))) ||
-            any(greaterThanEqual(pixel, screen)) ||
-            dot(delta, delta) > spread * spread ||
-            depth > terrainSample(pixel / terrainStride).w)
-          continue;
-        atomicMin(pixels[indexOf(pixel)].spray,
-                  (floatBitsToUint(depth - .2) & 0xffffff00u) | 60u);
-      }
+    if (point.w > 0.)
+      drawSubmergedBubbles(id, point.xyz, shape.x, shape.y);
+    else if (point.w < 0.)
+      drawSurfacedBubbles(id, point.xyz, shape.x, shape.y);
     return;
   }
 #endif
@@ -497,9 +567,8 @@ void main() {
 #ifdef FILL_TANK
     if (id < bubbleVoxelCount())
       bubbleOpticalDepth[id] = 0;
-    if (id < 6)
-      bubbleOpticalDepth[bubbleVoxelCount() * 2 + id] =
-          id < 3 ? 0xffffffffu : 0u;
+    if (id < screen.x * screen.y)
+      bubbleSprites[id] = 0u;
 #endif
     pixels[id].depth = 0xffffffffu;
     pixels[id].spray = 0xffffffffu;
@@ -568,8 +637,7 @@ void main() {
         }
       }
 #ifdef FILL_TANK
-      color =
-          bubblePlume(world, refract(ray, normal, 1 / refractiveIndex), color);
+      color = compositeBubbles(id, color);
 #endif
       if (foam > 0.04) {
         float detail = float(pixels[id].depth & foamMask) / float(foamMask);
@@ -587,6 +655,10 @@ void main() {
                               (eye + direction * backdrop.w).y < 1.01))
                   ? environment(eye, ray)
                   : backdrop.rgb;
+#ifdef FILL_TANK
+    if (!(z < min(farPlane - 1, backdrop.w)))
+      color = compositeBubbles(id, color);
+#endif
     uint spray = pixels[id].spray;
     if (spray != 0xffffffffu &&
         uintBitsToFloat(spray & 0xffffff00u) < min(z, backdrop.w)) {
